@@ -643,7 +643,44 @@ window.__ModuleLoader__.load({
             setPairingDialog({ sessionId, displayTitle })
           },
         },
-        '会话中继…',
+        h(
+          'span',
+          {
+            'aria-hidden': true,
+            style: {
+              display: 'inline-flex',
+              flex: 'none',
+              width: 14,
+              height: 14,
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--dsw-alias-menu-icon, currentColor)',
+            },
+          },
+          h(
+            'svg',
+            {
+              width: 14,
+              height: 14,
+              'aria-hidden': true,
+              'data-icon': 'dsw-icon-link-outline-regular',
+            },
+            h('use', { href: '#dsw-icon-link-outline-regular' }),
+          ),
+        ),
+        h(
+          'span',
+          {
+            style: {
+              flex: 1,
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            },
+          },
+          '会话中继…',
+        ),
       )
     }
 
