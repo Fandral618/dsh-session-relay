@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import z from '@deepseek-ai/schemastery'
 
 export const name = 'session-relay'
@@ -152,6 +153,11 @@ export function apply(ctx, config = {}) {
       '需要会话 ID 登记配对时用 session_whoami。',
   })
 
+  // 0.3.0-rc.1 已移除 ctx.tools.register(tool, { when })；按 Agent 可见的
+  // 工具改由 AgentToolRegistry 持有，下面按配对成员关系为各 Agent 调用 set()。
+  const agentTools = new AgentToolRegistry()
+  ctx.tools.include(agentTools)
+
   ctx.tools.register(
     defineTool({
       name: 'session_whoami',
@@ -182,7 +188,7 @@ export function apply(ctx, config = {}) {
     }),
   )
 
-  ctx.tools.register(
+  agentTools.register(
     defineTool({
       name: 'session_send',
       description:
@@ -392,14 +398,27 @@ export function apply(ctx, config = {}) {
         }
       },
     }),
-    {
-      when: ({ agent }) => {
-        const id = agent?.session?.id
-        if (id === undefined) return false
-        return readPairs(config).some(
-          (pair) => pair.enabled && (pair.developerSessionId === id || pair.reviewerSessionId === id),
-        )
-      },
-    },
   )
+
+  const pairedSessionIds = () => {
+    const ids = new Set()
+    for (const pair of readPairs(config)) {
+      if (!pair.enabled) continue
+      ids.add(pair.developerSessionId)
+      ids.add(pair.reviewerSessionId)
+    }
+    return ids
+  }
+  const refreshAgentTools = () => {
+    const ids = pairedSessionIds()
+    for (const agent of ctx.agents.list()) {
+      agentTools.set(agent, ids.has(agent.session.id) ? ['session_send'] : [])
+    }
+  }
+  ctx.on('agent/created', ({ agent }) => {
+    const ids = pairedSessionIds()
+    agentTools.set(agent, ids.has(agent.session.id) ? ['session_send'] : [])
+  })
+  ctx.on('loader/volatile-update', refreshAgentTools)
+  refreshAgentTools()
 }

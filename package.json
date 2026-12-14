@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "把两个互相独立的 DeepSeek Harness 会话配成一对并在它们之间投递消息：排队到对端下一回合、唤醒空闲对端，或安排一次性投递。",
@@ -29,13 +29,13 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-plugin-manager",
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-settings-plugins"
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.1"
   },
   "scripts": {
     "check": "node --check index.js && node --check client.js"

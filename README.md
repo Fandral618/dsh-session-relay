@@ -85,7 +85,7 @@
 
 ## 兼容性
 
-需要提供 `tools`、`agents`、`sessions`、`schedule`、`sessionController`、`systemPrompt` 的 DSH Host，以及 web 客户端插槽 `plugins.row.config` / `plugins.bundle.config` / `settings.plugins.tab`。已在 DSH 桌面版 profile 上构建并验证；未测试其他 host。
+需要 DSH 0.3.0-rc.1（`engines.dsh` 为 `^0.3.0-rc.1`），提供 `tools`、`agents`、`sessions`、`schedule`、`sessionController`、`systemPrompt` 的 Host，以及 web 客户端插槽 `plugins.row.config` / `plugins.bundle.config`。已在 DSH 桌面版 profile 上验证；未测试其他 host。
 
 ## 许可证
 

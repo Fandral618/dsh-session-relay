@@ -317,17 +317,6 @@ window.__ModuleLoader__.load({
             Bound,
           ),
         )
-        ctx.slots.inject('settings.plugins.tab', () =>
-          ctx.slots.register(
-            {
-              name: 'settings.plugins.tab',
-              id: 'session-relay',
-              order: 60,
-              label: '会话中继',
-            },
-            Bound,
-          ),
-        )
       },
     }
   },
