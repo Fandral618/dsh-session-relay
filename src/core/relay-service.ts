@@ -1,14 +1,33 @@
-/** RelayService: the use-case layer. It owns validation, routing, budgets, and idempotency. */
+/** RelayService: the use-case layer. It owns validation, routing, budgets, threads, and idempotency. */
+import { randomUUID } from 'node:crypto'
 import { RelayError } from './errors.js'
 import { roleLabel } from './message-format.js'
-import type { BudgetStore, DeliveryJournal, PairDirectory, RelayTransport } from './ports.js'
-import type { Delivery, Limits, Role, SessionSendResult } from './types.js'
+import type {
+  BudgetStore,
+  DeliveryJournal,
+  PairDirectory,
+  RelayTransport,
+  ReminderScheduler,
+  ThreadLedger,
+} from './ports.js'
+import type {
+  Delivery,
+  Limits,
+  MessageKind,
+  Role,
+  SessionSendResult,
+  ThreadRecord,
+  Verdict,
+} from './types.js'
 
 export interface RelayServiceOptions {
   pairs: PairDirectory
   transport: RelayTransport
   budgets: BudgetStore
   journal: DeliveryJournal
+  threads: ThreadLedger
+  reminders?: ReminderScheduler
+  clock?: { now(): number }
   limits: () => Limits
 }
 
@@ -21,6 +40,12 @@ export interface SessionSendInput {
   wake?: boolean
   /** Chain depth carried from the relay message header (default 1). */
   hop?: number
+  /** Message envelope: note (default), request, reply, or verdict. */
+  kind?: MessageKind
+  threadId?: string
+  replyTo?: string
+  verdict?: Verdict
+  awaitReplySeconds?: number
   signal: AbortSignal
   /** Stable key (tool call id) used to make a retried call idempotent. */
   idempotencyKey?: string
@@ -37,6 +62,15 @@ export function chooseDelivery(
   return autoWake ? 'auto' : 'queue'
 }
 
+function inferKind(input: SessionSendInput, threads: ThreadLedger): MessageKind {
+  if (input.kind !== undefined) return input.kind
+  if (input.verdict !== undefined) return 'verdict'
+  if (input.replyTo !== undefined) return 'reply'
+  if (input.threadId !== undefined) return threads.get(input.threadId) === undefined ? 'request' : 'reply'
+  if (input.awaitReplySeconds !== undefined) return 'request'
+  return 'note'
+}
+
 export class RelayService {
   private readonly deps: RelayServiceOptions
 
@@ -44,8 +78,12 @@ export class RelayService {
     this.deps = deps
   }
 
+  private now(): number {
+    return this.deps.clock?.now() ?? Date.now()
+  }
+
   async send(input: SessionSendInput): Promise<SessionSendResult> {
-    const { pairs, transport, budgets, journal, limits } = this.deps
+    const { pairs, transport, budgets, journal, limits, threads, reminders } = this.deps
     const route = pairs.resolve(input.callerSessionId, input.pairHint)
 
     if (input.to !== undefined && input.to !== route.peerRole) {
@@ -78,6 +116,64 @@ export class RelayService {
         `会话中继的链式 hop=${hop} 超过 maxHops=${current.maxHops}，停止自动唤醒；如需继续请改用 delivery=queue`,
       )
     }
+
+    const kind = inferKind(input, threads)
+    if (input.verdict !== undefined && kind !== 'verdict') {
+      throw new RelayError('SESSION_RELAY_INVALID_MESSAGE', 'verdict 只能和 kind=verdict 一起使用')
+    }
+    if (kind === 'verdict' && input.verdict === undefined) {
+      throw new RelayError('SESSION_RELAY_INVALID_MESSAGE', 'kind=verdict 时必须传 verdict（PASS 或 FAIL）')
+    }
+
+    let waitSeconds: number | undefined
+    if (input.awaitReplySeconds !== undefined) {
+      if (!Number.isFinite(input.awaitReplySeconds) || input.awaitReplySeconds <= 0) {
+        throw new RelayError('SESSION_RELAY_INVALID_MESSAGE', 'awaitReplySeconds 必须是正数')
+      }
+      if (kind !== 'request') {
+        throw new RelayError('SESSION_RELAY_INVALID_MESSAGE', 'awaitReplySeconds 只能用于 kind=request')
+      }
+      waitSeconds = Math.max(1, Math.floor(input.awaitReplySeconds))
+    }
+
+    let thread: ThreadRecord | undefined
+    let threadId = input.threadId
+    const replyTo = input.replyTo
+    if (kind === 'request') {
+      if (replyTo !== undefined) {
+        throw new RelayError('SESSION_RELAY_INVALID_MESSAGE', 'request 不能带 replyTo；它开启一个新 thread')
+      }
+      threadId = input.threadId ?? `relay-${randomUUID()}`
+      if (threads.get(threadId) !== undefined) {
+        throw new RelayError('SESSION_RELAY_THREAD_EXISTS', `thread ${threadId} 已存在，请换一个 threadId`)
+      }
+    } else if (kind === 'reply' || kind === 'verdict') {
+      if (threadId !== undefined) thread = threads.get(threadId)
+      if (thread === undefined && replyTo !== undefined) thread = threads.findByMessage(replyTo)
+      if (thread === undefined) {
+        throw new RelayError(
+          'SESSION_RELAY_THREAD_NOT_FOUND',
+          '找不到要回复的 thread；请传 threadId，或 replyTo=原请求的 messageId。',
+        )
+      }
+      if (threadId !== undefined && thread.id !== threadId) {
+        throw new RelayError('SESSION_RELAY_THREAD_NOT_FOUND', `threadId 与 replyTo 不属于同一个 thread`)
+      }
+      if (thread.peerId !== input.callerSessionId) {
+        throw new RelayError(
+          'SESSION_RELAY_THREAD_DIRECTION',
+          '只有收到请求的对端会话可以回复这个 thread。',
+        )
+      }
+      if (thread.status === 'closed') {
+        throw new RelayError('SESSION_RELAY_THREAD_CLOSED', `thread ${thread.id} 已结束；请新开一个 request。`)
+      }
+      if (replyTo !== undefined && replyTo !== thread.requestMessageId && !thread.replyMessageIds.includes(replyTo)) {
+        throw new RelayError('SESSION_RELAY_THREAD_NOT_FOUND', 'replyTo 不属于这个 thread。')
+      }
+      threadId = thread.id
+    }
+
     const idempotencyKey =
       input.idempotencyKey === undefined ? undefined : `session-send:${input.idempotencyKey}`
     const prior =
@@ -108,6 +204,9 @@ export class RelayService {
       peerId: route.peerId,
       text: bodyText,
       hop,
+      kind,
+      threadId,
+      replyTo,
       signal: input.signal,
     })
 
@@ -120,6 +219,52 @@ export class RelayService {
       callerSessionId: input.callerSessionId,
     }
 
+    const sentMessageId = receipt.messageId ?? receipt.ref
+    if (kind === 'request' && threadId !== undefined) {
+      const record: ThreadRecord = {
+        id: threadId,
+        pair: route.pair.name,
+        requesterSessionId: input.callerSessionId,
+        peerId: route.peerId,
+        requestMessageId: sentMessageId,
+        requestPreview: bodyText.slice(0, 200),
+        createdAt: this.now(),
+        status: 'open',
+        replyMessageIds: [],
+      }
+      threads.create(record)
+      result.threadId = threadId
+      if (waitSeconds !== undefined && reminders !== undefined) {
+        try {
+          const taskId = await reminders.schedule({
+            sessionId: input.callerSessionId,
+            afterSeconds: waitSeconds,
+            title: `会话中继：等待 ${route.peerId} 回复（${route.pair.name}）`,
+            prompt:
+              `[session-relay 提醒] 你发给 ${route.peerId} 的请求（threadId: ${threadId}）` +
+              `在 ${waitSeconds} 秒内没有收到回复。可以用 session_relay_pending 查看。`,
+          })
+          if (taskId !== undefined) threads.setReminder(threadId, taskId)
+        } catch {
+          result.note = `${result.note}；回复提醒创建失败`
+        }
+      }
+    } else if ((kind === 'reply' || kind === 'verdict') && thread !== undefined) {
+      result.threadId = thread.id
+      threads.addReply(thread.id, sentMessageId)
+      if (kind === 'verdict' && input.verdict !== undefined) {
+        threads.close(thread.id, input.verdict)
+      }
+      if (thread.reminderTaskId !== undefined) {
+        try {
+          await reminders?.cancel(thread.reminderTaskId)
+        } catch {
+          // The reminder simply remains; a late notice is harmless.
+        }
+        threads.setReminder(thread.id, undefined)
+      }
+    }
+
     // Record only successful deliveries: a failed delivery does not consume quota.
     if (current.budgetEnabled) {
       budgets.messages.record(input.callerSessionId)
@@ -128,5 +273,12 @@ export class RelayService {
     if (idempotencyKey !== undefined) journal.remember(idempotencyKey, result)
 
     return result
+  }
+
+  /** Open request threads this session sent that have no reply yet. */
+  pending(callerSessionId: string): ThreadRecord[] {
+    return this.deps.threads
+      .listForRequester(callerSessionId)
+      .filter((thread) => thread.status === 'open' && thread.replyMessageIds.length === 0)
   }
 }

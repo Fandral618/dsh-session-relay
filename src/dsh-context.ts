@@ -51,6 +51,7 @@ export interface RelayContext {
       actorSessionId?: string,
       signal?: AbortSignal,
     ): Promise<ScheduledTaskLike>
+    edit?(request: unknown, actorSessionId?: string, signal?: AbortSignal): Promise<unknown>
   }
   readonly workspaceRegistry?: {
     readonly archivedSessionIds?: readonly string[]

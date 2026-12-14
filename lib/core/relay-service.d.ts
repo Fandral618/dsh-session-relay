@@ -1,10 +1,15 @@
-import type { BudgetStore, DeliveryJournal, PairDirectory, RelayTransport } from './ports.js';
-import type { Delivery, Limits, Role, SessionSendResult } from './types.js';
+import type { BudgetStore, DeliveryJournal, PairDirectory, RelayTransport, ReminderScheduler, ThreadLedger } from './ports.js';
+import type { Delivery, Limits, MessageKind, Role, SessionSendResult, ThreadRecord, Verdict } from './types.js';
 export interface RelayServiceOptions {
     pairs: PairDirectory;
     transport: RelayTransport;
     budgets: BudgetStore;
     journal: DeliveryJournal;
+    threads: ThreadLedger;
+    reminders?: ReminderScheduler;
+    clock?: {
+        now(): number;
+    };
     limits: () => Limits;
 }
 export interface SessionSendInput {
@@ -16,6 +21,12 @@ export interface SessionSendInput {
     wake?: boolean;
     /** Chain depth carried from the relay message header (default 1). */
     hop?: number;
+    /** Message envelope: note (default), request, reply, or verdict. */
+    kind?: MessageKind;
+    threadId?: string;
+    replyTo?: string;
+    verdict?: Verdict;
+    awaitReplySeconds?: number;
     signal: AbortSignal;
     /** Stable key (tool call id) used to make a retried call idempotent. */
     idempotencyKey?: string;
@@ -24,5 +35,8 @@ export declare function chooseDelivery(delivery: Delivery | undefined, wake: boo
 export declare class RelayService {
     private readonly deps;
     constructor(deps: RelayServiceOptions);
+    private now;
     send(input: SessionSendInput): Promise<SessionSendResult>;
+    /** Open request threads this session sent that have no reply yet. */
+    pending(callerSessionId: string): ThreadRecord[];
 }

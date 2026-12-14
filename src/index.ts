@@ -13,14 +13,20 @@
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { ConfigPairDirectory } from './adapters/config-pair-directory.js'
 import { DshRelayTransport } from './adapters/dsh-transport.js'
+import { DshReminderScheduler } from './adapters/dsh-reminder-scheduler.js'
 import { MemoryDeliveryJournal } from './adapters/memory-delivery-journal.js'
+import { MemoryThreadLedger } from './adapters/memory-thread-ledger.js'
 import { Config, fieldValue, positiveNumber } from './config.js'
 import type { RelayConfig } from './config.js'
 import { SlidingWindowBudget } from './core/budgets.js'
 import { RelayService } from './core/relay-service.js'
 import type { Limits, Role } from './core/types.js'
 import type { AgentLike, RelayContext } from './dsh-context.js'
-import { createSessionSendTool, createSessionWhoamiTool } from './tools.js'
+import {
+  createSessionRelayPendingTool,
+  createSessionSendTool,
+  createSessionWhoamiTool,
+} from './tools.js'
 
 export { Config }
 export const name = 'session-relay'
@@ -56,6 +62,8 @@ export function apply(ctx: RelayContext, config: RelayConfig = {}): void {
     transport: new DshRelayTransport(ctx),
     budgets,
     journal: new MemoryDeliveryJournal(),
+    threads: new MemoryThreadLedger(),
+    reminders: new DshReminderScheduler(ctx),
     limits: getLimits,
   })
 
@@ -65,10 +73,12 @@ export function apply(ctx: RelayContext, config: RelayConfig = {}): void {
   ctx.tools.include(agentTools)
   ctx.tools.register(createSessionWhoamiTool())
   agentTools.register(createSessionSendTool(service))
+  agentTools.register(createSessionRelayPendingTool(service))
+  const pairedToolNames = ['session_send', 'session_relay_pending']
 
   const syncAgentTools = (agent: AgentLike): void => {
     const id = agent.session.id
-    agentTools.set(agent, pairs.isPaired(id) ? ['session_send'] : [])
+    agentTools.set(agent, pairs.isPaired(id) ? pairedToolNames : [])
   }
   const syncAllAgentTools = (): void => {
     for (const agent of ctx.agents.list()) syncAgentTools(agent)
@@ -98,7 +108,7 @@ export function apply(ctx: RelayContext, config: RelayConfig = {}): void {
         '你已连接到会话中继（成对的评审/开发会话通道）。用 session_send 把消息交给对端，收件人由配对自动决定，不用传 to。',
         ...lines,
         '默认 delivery=auto：运行中的对端在下一个 step 被插队引导，空闲对端被唤醒开新回合，冷会话会被恢复。delivery=queue 只追加不唤醒；delivery=schedule 走一次性 Schedule。若属于多对，用 pair=<名称、项目名或 1-based 序号> 指明。结论为 PASS 时停止循环：PASS 不需要回复；每个候选最多回复一次。需要会话 ID 时用 session_whoami。',
-        '回复中继消息时，把消息头里的 hop 值加 1 作为 hop 参数传给 session_send；主动首发不用传。',
+        '回复中继消息时，把消息头里的 hop 值加 1 作为 hop 参数传给 session_send；主动首发不用传。请求用 kind=request（可带 awaitReplySeconds 建 thread），回复用 kind=reply 并传消息头里的 threadId（或 replyTo=原 messageId）；要结束用 kind=verdict + verdict=PASS/FAIL。session_relay_pending 可查未回复的请求。',
       ].join('\n')
     },
   })

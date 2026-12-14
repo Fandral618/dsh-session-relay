@@ -2,6 +2,8 @@
 
 export type Role = 'developer' | 'reviewer'
 export type Delivery = 'auto' | 'queue' | 'schedule'
+export type MessageKind = 'note' | 'request' | 'reply' | 'verdict'
+export type Verdict = 'PASS' | 'FAIL'
 
 export interface Pair {
   /** 1-based position in the configured pairs array (kept stable for hints). */
@@ -44,4 +46,19 @@ export interface SessionSendResult extends DeliveryReceipt {
   pair: string
   targetSessionId: string
   callerSessionId: string
+  threadId?: string
+}
+
+export interface ThreadRecord {
+  id: string
+  pair: string
+  requesterSessionId: string
+  peerId: string
+  requestMessageId: string
+  requestPreview: string
+  createdAt: number
+  status: 'open' | 'closed'
+  verdict?: Verdict
+  replyMessageIds: string[]
+  reminderTaskId?: string
 }

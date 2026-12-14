@@ -7,6 +7,7 @@
 - **配置页**：插件页 → 已安装的 dsh-session-relay 详情页（直接显示）；组件行「配置」也可进入。
 - **会话头状态条**：已配对的会话头部显示 pair 名、角色与对端在线状态（点一下复制对端 session id）。
 - **会话选择器**：配置页可从当前会话列表里选开发/评审会话，不用手抄 session id。
+- **请求 thread**：`kind=request/reply/verdict`、`threadId`、`replyTo`、`awaitReplySeconds`。
 
 ## 它做什么
 
@@ -53,6 +54,7 @@
 | --- | --- |
 | `session_send({ text, pair?, delivery?, hop? })` | 发给当前会话在配对中的对端。`pair` 只在会话属于多对时需要；`hop` 在回复中继消息时填消息头 hop+1（首发不填）。 |
 | `session_whoami()` | 返回当前会话 ID 与工作目录。 |
+| `session_relay_pending()` | 列出当前会话发出、还没收到回复的 request thread。 |
 
 `to` 和 `wake` 只作为旧版调用兼容保留：`to` 可填对端角色，`wake: false/true` 等价于 `delivery=queue/auto`，新调用不需要它们。
 
@@ -65,6 +67,20 @@
 | `schedule` | 创建一次性 Schedule 任务，在对端下一回合投递，有回执、可审计。 |
 
 投递消息使用官方 `agent-message` / `form: 'relay'` 的 message source，并带 `senderSessionId`；接收方 UI 可识别为会话间消息。
+
+### 请求 / 回复 thread
+
+`session_send` 可选一组消息信封字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `kind` | `note`（默认）、`request`（开启 thread，待回复）、`reply`、`verdict`（结论并关闭 thread）。 |
+| `threadId` | request 自动生成并在回执里返回；回复时传消息头里的 thread 值（或 `replyTo`）。 |
+| `replyTo` | 可选：被回复消息的 `messageId`（request 的回执里有）。 |
+| `verdict` | `kind=verdict` 时填 `PASS` 或 `FAIL`；任一结论都会关闭 thread。 |
+| `awaitReplySeconds` | 仅 request：若 N 秒内没回复，通过 Schedule 给请求方发一次提醒；收到 reply/verdict 后取消。 |
+
+`session_relay_pending()` 返回未回复的请求。thread 状态目前在进程内存中，DSH 重启后清零。
 
 ## 限制
 
@@ -84,11 +100,11 @@
 
 - TypeScript `strict` 源码在 `src/`，`tsc` 编译到 `lib/`（`npm run build`）。
 - **纯核心**（无 DSH 依赖，可单测）：`core/pairs.ts`（配对路由）、`core/budgets.ts`（滑动窗口预算）、`core/message-format.ts`（消息文本）。
-- **用例层**：`core/relay-service.ts`，只依赖 4 个小端口：`PairDirectory`、`RelayTransport`、`BudgetStore`、`DeliveryJournal`（`core/ports.ts`）。
-- **适配器**：`adapters/config-pair-directory.ts`（读 volatile config）、`adapters/dsh-transport.ts`（`sessionController.resolveAgent` → `steer`/`followup`；`queue` 用 `agent.send`；`schedule`）、`adapters/memory-delivery-journal.ts`（`exec.callId` 幂等）。
+- **用例层**：`core/relay-service.ts`，依赖小端口：`PairDirectory`、`RelayTransport`、`BudgetStore`、`DeliveryJournal`、`ThreadLedger`、`ReminderScheduler`（`core/ports.ts`）。
+- **适配器**：`adapters/config-pair-directory.ts`（读 volatile config）、`adapters/dsh-transport.ts`（`sessionController.resolveAgent` → `steer`/`followup`；`queue` 用 `agent.send`；`schedule`）、`adapters/memory-delivery-journal.ts`（`exec.callId` 幂等）、`adapters/memory-thread-ledger.ts`、`adapters/dsh-reminder-scheduler.ts`。
 - `apply` 用 `AgentToolRegistry` 仅给已配对 Agent 提供 `session_send`，`systemPrompt.section` 的 text 也只为已配对 Agent 生成配对信息。
 - 客户端：`client.js` 注册 `plugins.row.config`（`form.state` / `form.mutate`）与 `conversation.session.header.utilities` 的只读状态条；状态条从 `ctx.configForms` mirror 读 pairs。
-- 测试：`node:test`，`npm run check` = strict typecheck + build + 16 个单测。
+- 测试：`node:test`，`npm run check` = strict typecheck + build + 19 个单测。
 
 ## 更新与卸载
 

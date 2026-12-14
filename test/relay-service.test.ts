@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ConfigPairDirectory } from '../lib/adapters/config-pair-directory.js'
 import { MemoryDeliveryJournal } from '../lib/adapters/memory-delivery-journal.js'
+import { MemoryThreadLedger } from '../lib/adapters/memory-thread-ledger.js'
 import { SlidingWindowBudget } from '../lib/core/budgets.js'
 import { RelayError } from '../lib/core/errors.js'
-import type { DeliveryRequest, RelayTransport } from '../lib/core/ports.js'
+import type { DeliveryRequest, RelayTransport, ReminderRequest, ReminderScheduler } from '../lib/core/ports.js'
 import { RelayService, chooseDelivery } from '../lib/core/relay-service.js'
 import type { DeliveryReceipt, Limits } from '../lib/core/types.js'
 
@@ -38,6 +39,18 @@ class FakeTransport implements RelayTransport {
   }
 }
 
+class FakeReminders implements ReminderScheduler {
+  scheduled: ReminderRequest[] = []
+  cancelled: string[] = []
+  async schedule(request: ReminderRequest): Promise<string> {
+    this.scheduled.push(request)
+    return `reminder-${this.scheduled.length}`
+  }
+  async cancel(taskId: string): Promise<void> {
+    this.cancelled.push(taskId)
+  }
+}
+
 function setup(limits: Partial<Limits> = {}) {
   const state: Limits = {
     budgetEnabled: true,
@@ -49,6 +62,8 @@ function setup(limits: Partial<Limits> = {}) {
     ...limits,
   }
   const transport = new FakeTransport()
+  const threads = new MemoryThreadLedger()
+  const reminders = new FakeReminders()
   const budgets = {
     messages: new SlidingWindowBudget(() => state.maxPerHour, 60_000, { now: () => 1_000 }),
     wakes: new SlidingWindowBudget(() => state.maxAutoWakePerHour, 60_000, { now: () => 1_000 }),
@@ -58,9 +73,11 @@ function setup(limits: Partial<Limits> = {}) {
     transport,
     budgets,
     journal: new MemoryDeliveryJournal(),
+    threads,
+    reminders,
     limits: () => state,
   })
-  return { service, transport, budgets, state }
+  return { service, transport, budgets, state, threads, reminders }
 }
 
 const signal = new AbortController().signal
@@ -165,4 +182,114 @@ test('budgetEnabled=false skips both budgets but maxHops still guards the chain'
   )
   await service.send({ callerSessionId: 'dev-a', text: 'three', hop: 2, delivery: 'queue', signal })
   assert.equal(transport.calls.length, 3)
+})
+
+test('request / reply / verdict threads: pending, replyTo and close', async () => {
+  const { service, transport, threads } = setup()
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审 commit abc',
+    kind: 'request',
+    signal,
+  })
+  assert.ok(request.threadId?.startsWith('relay-'))
+  assert.equal(transport.calls[0]?.kind, 'request')
+  assert.equal(transport.calls[0]?.threadId, request.threadId)
+  assert.equal(service.pending('dev-a').length, 1)
+  assert.equal(service.pending('rev-a').length, 0)
+
+  const reply = await service.send({
+    callerSessionId: 'rev-a',
+    text: '收到，正在看',
+    replyTo: request.messageId,
+    signal,
+  })
+  assert.equal(reply.threadId, request.threadId)
+  assert.equal(transport.calls[1]?.kind, 'reply')
+  assert.equal(service.pending('dev-a').length, 0)
+
+  const verdict = await service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId: request.threadId,
+    signal,
+  })
+  assert.equal(verdict.threadId, request.threadId)
+  const closed = threads.get(request.threadId!)
+  assert.equal(closed?.status, 'closed')
+  assert.equal(closed?.verdict, 'PASS')
+
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'rev-a',
+      text: 'extra',
+      kind: 'reply',
+      threadId: request.threadId,
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_THREAD_CLOSED',
+  )
+})
+
+test('thread direction, missing thread, verdict without verdict are rejected', async () => {
+  const { service } = setup()
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请求',
+    kind: 'request',
+    signal,
+  })
+
+  await assert.rejects(
+    service.send({ callerSessionId: 'rev-a', text: 'x', kind: 'reply', threadId: 'nope', signal }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_THREAD_NOT_FOUND',
+  )
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'dev-a',
+      text: 'x',
+      kind: 'reply',
+      threadId: request.threadId,
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_THREAD_DIRECTION',
+  )
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'rev-a',
+      text: 'PASS',
+      kind: 'verdict',
+      threadId: request.threadId,
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_INVALID_MESSAGE',
+  )
+})
+
+test('awaitReplySeconds schedules a reminder and a verdict cancels it', async () => {
+  const { service, reminders, threads } = setup()
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    awaitReplySeconds: 600,
+    signal,
+  })
+  assert.equal(reminders.scheduled.length, 1)
+  assert.equal(reminders.scheduled[0]?.afterSeconds, 600)
+  assert.equal(reminders.scheduled[0]?.sessionId, 'dev-a')
+  assert.equal(threads.get(request.threadId!)?.reminderTaskId, 'reminder-1')
+
+  await service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId: request.threadId,
+    signal,
+  })
+  assert.deepEqual(reminders.cancelled, ['reminder-1'])
+  assert.equal(threads.get(request.threadId!)?.reminderTaskId, undefined)
 })

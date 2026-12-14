@@ -2,10 +2,13 @@
 import type {
   Delivery,
   DeliveryReceipt,
+  MessageKind,
   Pair,
   Role,
   Route,
   SessionSendResult,
+  ThreadRecord,
+  Verdict,
 } from './types.js'
 
 export interface PairDirectory {
@@ -25,6 +28,9 @@ export interface DeliveryRequest {
   peerId: string
   text: string
   hop: number
+  kind: MessageKind
+  threadId?: string
+  replyTo?: string
   signal: AbortSignal
 }
 
@@ -46,6 +52,28 @@ export interface BudgetStore {
 export interface DeliveryJournal {
   recall(key: string): SessionSendResult | undefined
   remember(key: string, result: SessionSendResult): void
+}
+
+export interface ThreadLedger {
+  create(thread: ThreadRecord): void
+  get(threadId: string): ThreadRecord | undefined
+  findByMessage(messageId: string): ThreadRecord | undefined
+  listForRequester(sessionId: string): ThreadRecord[]
+  addReply(threadId: string, messageId: string): void
+  close(threadId: string, verdict: Verdict): void
+  setReminder(threadId: string, taskId: string | undefined): void
+}
+
+export interface ReminderRequest {
+  sessionId: string
+  afterSeconds: number
+  title: string
+  prompt: string
+}
+
+export interface ReminderScheduler {
+  schedule(request: ReminderRequest): Promise<string | undefined>
+  cancel(taskId: string): Promise<void>
 }
 
 export interface Clock {
