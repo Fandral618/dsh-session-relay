@@ -1,0 +1,45 @@
+/** Shared value types for the relay core. */
+
+export type Role = 'developer' | 'reviewer'
+export type Delivery = 'auto' | 'queue' | 'schedule'
+
+export interface Pair {
+  /** 1-based position in the configured pairs array (kept stable for hints). */
+  index: number
+  name: string
+  project: string
+  developerSessionId: string
+  reviewerSessionId: string
+  enabled: boolean
+}
+
+export interface Route {
+  pair: Pair
+  callerRole: Role
+  peerRole: Role
+  peerId: string
+}
+
+export interface Limits {
+  maxPerHour: number
+  maxTextLength: number
+  autoWake: boolean
+  maxAutoWakePerHour: number
+}
+
+/** Receipt one transport delivery returns to the service. */
+export interface DeliveryReceipt {
+  outcome: string
+  messageId?: string
+  ref: string
+  note: string
+}
+
+/** Final result returned by RelayService.send(). */
+export interface SessionSendResult extends DeliveryReceipt {
+  delivered: string
+  direction: Role
+  pair: string
+  targetSessionId: string
+  callerSessionId: string
+}

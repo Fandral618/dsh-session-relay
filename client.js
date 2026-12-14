@@ -1,14 +1,18 @@
 /**
- * session-relay 的浏览器侧：插件行的配置页面。
- * 注册到插件页的 `plugins.row.config` 插槽，通过共享的设置表单服务
- * 编辑 volatile 的 `pairs` 数组。
+ * session-relay 的浏览器侧：插件行配置页（plugins.row.config）。
+ *
+ * 页面使用插件管理器随 props 传入的 ConfigPageForm：
+ *   form.state  : ConfigFormSnapshot
+ *   form.mutate(ops, expectedRevision)
+ * 不再通过 configForms 服务按名字猜命名空间，也不再注册已删除的
+ * settings.plugins.tab 插槽。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-session-relay',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useEffect, useMemo, useState } = React
+    const { useEffect, useState } = React
 
     const emptyPair = () => ({
       name: '',
@@ -48,7 +52,6 @@ window.__ModuleLoader__.load({
       border: '1px solid var(--dsw-border-default, #d0d5dd)',
       borderRadius: 10,
       padding: 12,
-      marginBottom: 12,
       display: 'grid',
       gap: 10,
     }
@@ -63,114 +66,98 @@ window.__ModuleLoader__.load({
       cursor: 'pointer',
     }
 
-    function useMirror(ctx) {
-      const mirror = useMemo(() => ctx.configForms.describe(), [ctx])
-      const [snapshot, setSnapshot] = useState(() => mirror.getSnapshot())
-      useEffect(() => {
-        const off = mirror.subscribe(() => setSnapshot(mirror.getSnapshot()))
-        mirror.ensure?.()
-        return off
-      }, [mirror])
-      return snapshot
+    function validateDraft(pairs) {
+      for (let index = 0; index < pairs.length; index += 1) {
+        const pair = pairs[index]
+        const hasDeveloper = pair.developerSessionId.length > 0
+        const hasReviewer = pair.reviewerSessionId.length > 0
+        if (hasDeveloper !== hasReviewer) {
+          return `第 ${index + 1} 对：开发会话 ID 和评审会话 ID 必须同时填写`
+        }
+        if (hasDeveloper && pair.developerSessionId === pair.reviewerSessionId) {
+          return `第 ${index + 1} 对：开发会话和评审会话不能是同一个 session`
+        }
+      }
+      return undefined
     }
 
-    function PairsPage({ ctx, view }) {
-      const mirrorSnapshot = useMirror(ctx)
-      const namespace = useMemo(() => {
-        const names = mirrorSnapshot?.view?.namespaces ?? []
-        return names.map((row) => row.ns).find((ns) => typeof ns === 'string' && ns.includes('session-relay'))
-      }, [mirrorSnapshot])
-
-      useEffect(() => {
-        const names = (mirrorSnapshot?.view?.namespaces ?? []).map((row) => row.ns)
-        console.info('[session-relay] 配置命名空间', names, '已选中', namespace)
-      }, [mirrorSnapshot, namespace])
-
-      const form = useMemo(() => (namespace === undefined ? null : ctx.configForms.get(namespace)), [ctx, namespace])
-      const [snapshot, setSnapshot] = useState(() => form?.getSnapshot() ?? null)
-      useEffect(() => {
-        if (form === null) {
-          setSnapshot(null)
-          return undefined
-        }
-        setSnapshot(form.getSnapshot())
-        return form.subscribe(() => setSnapshot(form.getSnapshot()))
-      }, [form])
-
+    function PairsPage({ view, form }) {
+      const snapshot = form?.state
       const [draft, setDraft] = useState([])
       const [dirty, setDirty] = useState(false)
       const [status, setStatus] = useState('')
+      const [saving, setSaving] = useState(false)
 
       useEffect(() => {
-        if (!dirty) setDraft(normalizePairs(snapshot?.value?.pairs))
-      }, [snapshot, dirty])
+        if (dirty) return
+        setDraft(normalizePairs(snapshot?.value?.pairs))
+      }, [snapshot?.value, snapshot?.revision, dirty])
 
-      const pairs = draft.length === 0 && !dirty ? normalizePairs(snapshot?.value?.pairs) : draft
+      if (view === 'summary') {
+        return h('span', null, `${normalizePairs(snapshot?.value?.pairs).length} 对会话`)
+      }
 
-      const update = (index, field, value) => {
+      if (form === undefined || snapshot === undefined) {
+        return h(
+          'div',
+          { style: { padding: 12, fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+          '没有可用的配置表单（plugins.row.config 页面应由插件管理器传入 form）。',
+        )
+      }
+
+      const writable = snapshot.writable !== false
+      const pairs = draft
+
+      const edit = (index, field, value) => {
         setDirty(true)
-        setDraft((current) => {
-          const base = current.length === 0 ? pairs : current
-          return base.map((pair, i) => (i === index ? { ...pair, [field]: value } : pair))
-        })
+        setStatus('')
+        setDraft((current) => current.map((pair, i) => (i === index ? { ...pair, [field]: value } : pair)))
       }
       const addPair = () => {
         setDirty(true)
-        setDraft((current) => [...(current.length === 0 ? pairs : current), emptyPair()])
+        setStatus('')
+        setDraft((current) => [...current, emptyPair()])
       }
       const removePair = (index) => {
         setDirty(true)
-        setDraft((current) => (current.length === 0 ? pairs : current).filter((_, i) => i !== index))
+        setStatus('')
+        setDraft((current) => current.filter((_, i) => i !== index))
+      }
+      const reset = () => {
+        setDraft(normalizePairs(snapshot.value?.pairs))
+        setDirty(false)
+        setStatus('')
       }
       const save = async () => {
-        if (form === null) return
         const cleaned = pairs.map((pair) => ({
-          ...pair,
           name: pair.name.trim(),
           project: pair.project.trim(),
           developerSessionId: pair.developerSessionId.trim(),
           reviewerSessionId: pair.reviewerSessionId.trim(),
           enabled: pair.enabled !== false,
         }))
-        const malformed = cleaned.find(
-          (pair) =>
-            (pair.developerSessionId.length === 0) !== (pair.reviewerSessionId.length === 0),
-        )
-        if (malformed !== undefined) {
-          setStatus('每一对都必须同时填写开发会话 ID 和评审会话 ID')
+        const issue = validateDraft(cleaned)
+        if (issue !== undefined) {
+          setStatus(issue)
           return
         }
-        const valid = cleaned.filter(
-          (pair) => pair.developerSessionId.length > 0 && pair.reviewerSessionId.length > 0,
-        )
+        const value = cleaned.filter((pair) => pair.developerSessionId.length > 0)
+        setSaving(true)
         setStatus('保存中…')
         try {
-          const ok = await form.set('pairs', valid)
+          const ok = await form.mutate([{ op: 'set', path: ['pairs'], value }], snapshot.revision)
           if (ok) {
             setDirty(false)
             setStatus('已保存')
           } else {
-            setStatus('保存失败：配置被拒绝或已被更新，请检查后重试')
+            setStatus('保存失败：配置被拒绝或已被更新，请刷新后重试')
           }
         } catch (error) {
           setStatus(`保存失败：${String(error?.message ?? error)}`)
+        } finally {
+          setSaving(false)
         }
       }
-
-      if (view === 'summary') {
-        const count = (snapshot?.value?.pairs ?? []).length
-        return h('span', null, `${count} 对会话`)
-      }
-
-      if (form === null) {
-        return h(
-          'div',
-          { style: { padding: 12, fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
-          '正在等待 session-relay 配置命名空间加载…如果一直不出现，请确认插件行已启用并刷新页面。',
-        )
-      }
-
-      const writable = snapshot?.writable !== false
 
       return h(
         'div',
@@ -203,7 +190,7 @@ window.__ModuleLoader__.load({
                 h('input', {
                   type: 'checkbox',
                   checked: pair.enabled !== false,
-                  onChange: (event) => update(index, 'enabled', event.target.checked),
+                  onChange: (event) => edit(index, 'enabled', event.target.checked),
                 }),
                 '启用',
               ),
@@ -219,7 +206,7 @@ window.__ModuleLoader__.load({
                   style: inputStyle,
                   value: pair.name,
                   placeholder: '例如 Trade-T00',
-                  onChange: (event) => update(index, 'name', event.target.value),
+                  onChange: (event) => edit(index, 'name', event.target.value),
                 }),
               ),
               h(
@@ -230,7 +217,7 @@ window.__ModuleLoader__.load({
                   style: inputStyle,
                   value: pair.project,
                   placeholder: '例如 Trade',
-                  onChange: (event) => update(index, 'project', event.target.value),
+                  onChange: (event) => edit(index, 'project', event.target.value),
                 }),
               ),
             ),
@@ -242,7 +229,7 @@ window.__ModuleLoader__.load({
                 style: inputStyle,
                 value: pair.developerSessionId,
                 placeholder: 'session-…',
-                onChange: (event) => update(index, 'developerSessionId', event.target.value),
+                onChange: (event) => edit(index, 'developerSessionId', event.target.value),
               }),
             ),
             h(
@@ -253,7 +240,7 @@ window.__ModuleLoader__.load({
                 style: inputStyle,
                 value: pair.reviewerSessionId,
                 placeholder: 'session-…',
-                onChange: (event) => update(index, 'reviewerSessionId', event.target.value),
+                onChange: (event) => edit(index, 'reviewerSessionId', event.target.value),
               }),
             ),
             h(
@@ -279,14 +266,22 @@ window.__ModuleLoader__.load({
                 ...buttonStyle,
                 borderColor: 'var(--dsw-accent-default, #2563eb)',
                 color: 'var(--dsw-accent-default, #2563eb)',
-                opacity: writable ? 1 : 0.5,
-                cursor: writable ? 'pointer' : 'not-allowed',
+                opacity: writable && !saving ? 1 : 0.5,
+                cursor: writable && !saving ? 'pointer' : 'not-allowed',
               },
-              disabled: !writable,
+              disabled: !writable || saving,
               onClick: save,
             },
             '保存',
           ),
+          h(
+            'button',
+            { type: 'button', style: buttonStyle, disabled: !dirty || saving, onClick: reset },
+            '还原',
+          ),
+          dirty
+            ? h('span', { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } }, '有未保存的修改')
+            : null,
           status.length > 0
             ? h('span', { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } }, status)
             : null,
@@ -295,19 +290,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'configForms'],
+      inject: ['slots'],
       apply(ctx) {
-        console.info('[session-relay] 客户端模块已加载')
-        const Bound = (props) => h(PairsPage, { ...props, ctx })
-        ctx.slots.inject('plugins.bundle.config', () =>
-          ctx.slots.register(
-            {
-              name: 'plugins.bundle.config',
-              key: 'dsh-session-relay',
-            },
-            Bound,
-          ),
-        )
+        const Bound = (props) => h(PairsPage, props)
         ctx.slots.inject('plugins.row.config', () =>
           ctx.slots.register(
             {
