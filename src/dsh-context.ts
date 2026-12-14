@@ -28,6 +28,10 @@ export interface ScheduledTaskLike {
   readonly record?: { readonly id?: string }
 }
 
+export interface WorkspaceLike {
+  readonly sessionIds: readonly string[]
+}
+
 export interface SystemPromptSection {
   name: string
   order: number
@@ -55,6 +59,7 @@ export interface RelayContext {
   }
   readonly workspaceRegistry?: {
     readonly archivedSessionIds?: readonly string[]
+    list?(): readonly WorkspaceLike[]
   }
   readonly tools: {
     register(tool: unknown): () => void

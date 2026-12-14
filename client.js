@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
       cursor: 'pointer',
     }
 
-    function validateDraft(pairs) {
+    function validateDraft(pairs, workspaces) {
       for (let index = 0; index < pairs.length; index += 1) {
         const pair = pairs[index]
         const hasDeveloper = pair.developerSessionId.length > 0
@@ -86,6 +86,17 @@ window.__ModuleLoader__.load({
         }
         if (hasDeveloper && pair.developerSessionId === pair.reviewerSessionId) {
           return `第 ${index + 1} 对：开发会话和评审会话不能是同一个 session`
+        }
+        if (
+          hasDeveloper &&
+          Array.isArray(workspaces) &&
+          !workspaces.some(
+            (workspace) =>
+              workspace.sessionIds.includes(pair.developerSessionId) &&
+              workspace.sessionIds.includes(pair.reviewerSessionId),
+          )
+        ) {
+          return `第 ${index + 1} 对：两个会话不在同一个工作区`
         }
       }
       return undefined
@@ -104,13 +115,14 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    function PairsPage({ view, form, useSessions }) {
+    function PairsPage({ view, form, useSessions, useWorkspaces }) {
       const snapshot = form?.state
       const [draft, setDraft] = useState(() => snapshotDraft(snapshot))
       const [dirty, setDirty] = useState(false)
       const [status, setStatus] = useState('')
       const [saving, setSaving] = useState(false)
       const sessionsById = useSessions((state) => state.byId)
+      const workspaces = useWorkspaces((state) => state)
 
       useEffect(() => {
         if (dirty) return
@@ -171,7 +183,7 @@ window.__ModuleLoader__.load({
           reviewerSessionId: pair.reviewerSessionId.trim(),
           enabled: pair.enabled !== false,
         }))
-        const issue = validateDraft(cleaned) ?? validateNumbers(draft)
+        const issue = validateDraft(cleaned, workspaces?.items) ?? validateNumbers(draft)
         if (issue !== undefined) {
           setStatus(issue)
           return
@@ -207,19 +219,26 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const selectSession = (index, field, value) => {
-        if (value.length > 0) editPair(index, field, value)
-      }
-      const sessionSelect = (index, field, currentValue) =>
-        h(
+      const workspaceOfSession = (sessionId) =>
+        workspaces?.items?.find((workspace) => workspace.sessionIds.includes(sessionId))
+      const sessionSelect = (index, field) => {
+        const pair = draft.pairs[index] ?? {}
+        const anchor = field === 'reviewerSessionId' ? pair.developerSessionId : pair.reviewerSessionId
+        const anchorWorkspace = anchor ? workspaceOfSession(anchor) : undefined
+        const options = anchorWorkspace
+          ? sessionOptions.filter((session) => anchorWorkspace.sessionIds.includes(session.sessionId))
+          : sessionOptions
+        return h(
           'select',
           {
             style: { ...inputStyle, marginTop: 4, color: 'var(--dsw-text-secondary, #667085)' },
             value: '',
-            onChange: (event) => selectSession(index, field, event.target.value),
+            onChange: (event) => {
+              if (event.target.value.length > 0) editPair(index, field, event.target.value)
+            },
           },
           h('option', { value: '' }, '从会话列表选择…'),
-          ...sessionOptions.map((session) =>
+          ...options.map((session) =>
             h(
               'option',
               { key: session.sessionId, value: session.sessionId },
@@ -227,6 +246,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         )
+      }
 
       return h(
         'div',
@@ -548,8 +568,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function BundleConfigPage({ ctx, useSessions }) {
-      const form = useRelayFormAdapter(ctx)
+    function BundleConfigPage(props) {
+      const form = useRelayFormAdapter(props.ctx)
       if (form === undefined) {
         return h(
           'div',
@@ -557,7 +577,322 @@ window.__ModuleLoader__.load({
           '正在加载会话中继配置…',
         )
       }
-      return h(PairsPage, { view: 'page', form, useSessions })
+      return h(PairsPage, { ...props, view: 'page', form })
+    }
+
+    // Module-local store shared by the row menu item and the always-mounted
+    // shell.overlay dialog (the menu item unmounts when the menu closes).
+    let pairingDialog = undefined
+    const pairingDialogListeners = new Set()
+
+    function setPairingDialog(next) {
+      pairingDialog = next
+      for (const listener of pairingDialogListeners) listener(next)
+    }
+    function closePairingDialog() {
+      setPairingDialog(undefined)
+    }
+    function usePairingDialog() {
+      const [dialog, setDialog] = useState(pairingDialog)
+      useEffect(() => {
+        const listener = (next) => setDialog(next)
+        pairingDialogListeners.add(listener)
+        setDialog(pairingDialog)
+        return () => pairingDialogListeners.delete(listener)
+      }, [])
+      return dialog
+    }
+
+    function SessionRelayMenuItem({ sessionId, displayTitle, useMenuOpenState }) {
+      const [, setMenuOpen] = useMenuOpenState()
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          onClick: () => {
+            setMenuOpen(false)
+            setPairingDialog({ sessionId, displayTitle })
+          },
+        },
+        '会话中继…',
+      )
+    }
+
+    function PairingDialog({ ctx, useSessions, useWorkspaces }) {
+      const dialog = usePairingDialog()
+      const sessionsById = useSessions((state) => state.byId)
+      const workspaces = useWorkspaces((state) => state)
+      const configRow = useRelayConfigView(ctx)
+      const [candidate, setCandidate] = useState('')
+      const [role, setRole] = useState('developer')
+      const [message, setMessage] = useState('')
+      const [busy, setBusy] = useState(false)
+
+      useEffect(() => {
+        setCandidate('')
+        setRole('developer')
+        setMessage('')
+        setBusy(false)
+      }, [dialog?.sessionId])
+
+      useEffect(() => {
+        if (dialog === undefined) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') closePairingDialog()
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [dialog])
+
+      if (dialog === undefined) return null
+
+      const workspace = workspaces?.items?.find((item) => item.sessionIds.includes(dialog.sessionId))
+      const archived = new Set(workspaces?.archivedSessionIds ?? [])
+      const candidates =
+        workspace === undefined
+          ? []
+          : workspace.sessionIds.filter(
+              (id) =>
+                id !== dialog.sessionId &&
+                !archived.has(id) &&
+                sessionsById[id]?.origin !== 'subagent' &&
+                sessionsById[id]?.blank !== true,
+            )
+      const pairs = normalizePairs(configRow?.value?.pairs)
+      const mine = pairs.filter(
+        (pair) =>
+          pair.developerSessionId === dialog.sessionId || pair.reviewerSessionId === dialog.sessionId,
+      )
+
+      const commitPairs = async (nextPairs) => {
+        if (configRow?.ns === undefined) {
+          setMessage('配置尚未加载，请稍后重试')
+          return false
+        }
+        setBusy(true)
+        try {
+          const form = ctx.configForms.get(configRow.ns)
+          const snapshot = form.getSnapshot()
+          const ok = await form.mutate(
+            [{ op: 'set', path: ['pairs'], value: nextPairs }],
+            snapshot.revision,
+          )
+          if (!ok) {
+            setMessage('保存失败：配置被拒绝或已被更新，请重试')
+            return false
+          }
+          setMessage('已保存')
+          return true
+        } catch (error) {
+          setMessage(`保存失败：${String(error?.message ?? error)}`)
+          return false
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const addPair = async () => {
+        if (candidate.length === 0) {
+          setMessage('请选择一个同工作区的会话')
+          return
+        }
+        const developerSessionId = role === 'developer' ? dialog.sessionId : candidate
+        const reviewerSessionId = role === 'developer' ? candidate : dialog.sessionId
+        const duplicate = pairs.find(
+          (pair) =>
+            (pair.developerSessionId === developerSessionId &&
+              pair.reviewerSessionId === reviewerSessionId) ||
+            (pair.developerSessionId === reviewerSessionId &&
+              pair.reviewerSessionId === developerSessionId),
+        )
+        if (duplicate !== undefined) {
+          setMessage('这两个会话已经配过对了，可在上方解除后重设。')
+          return
+        }
+        const nextPairs = [
+          ...pairs,
+          {
+            name: `${workspace?.title ?? '工作区'} · ${candidate.slice(-8)}`,
+            project: workspace?.title ?? '',
+            developerSessionId,
+            reviewerSessionId,
+            enabled: true,
+          },
+        ]
+        const ok = await commitPairs(nextPairs)
+        if (ok) setMessage('已添加配对，关闭后生效。')
+      }
+
+      const removePair = async (pair) => {
+        const nextPairs = pairs.filter(
+          (item) =>
+            !(
+              item.developerSessionId === pair.developerSessionId &&
+              item.reviewerSessionId === pair.reviewerSessionId
+            ),
+        )
+        const ok = await commitPairs(nextPairs)
+        if (ok) setMessage('已解除配对。')
+      }
+
+      const overlayStyle = {
+        position: 'fixed',
+        inset: 0,
+        zIndex: 20000,
+        pointerEvents: 'auto',
+        background: 'rgba(0, 0, 0, 0.35)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }
+      const cardStyle = {
+        width: 620,
+        maxWidth: '92vw',
+        maxHeight: '85vh',
+        overflow: 'auto',
+        borderRadius: 12,
+        padding: 16,
+        background: 'var(--dsw-bg-panel, #fff)',
+        color: 'var(--dsw-text-primary, #111)',
+        boxShadow: '0 10px 30px rgba(0, 0, 0, 0.25)',
+        display: 'grid',
+        gap: 12,
+      }
+
+      return h(
+        'div',
+        { style: overlayStyle, onClick: closePairingDialog },
+        h(
+          'div',
+          { style: cardStyle, onClick: (event) => event.stopPropagation() },
+          h('strong', { style: { fontSize: 16 } }, '会话中继'),
+          h(
+            'div',
+            { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+            dialog.displayTitle || dialog.sessionId,
+          ),
+          workspace === undefined
+            ? h(
+                'div',
+                { style: { fontSize: 13 } },
+                '这个会话不属于任何工作区，无法设置会话中继配对。',
+              )
+            : h(
+                'div',
+                { style: { display: 'grid', gap: 10 } },
+                h(
+                  'div',
+                  { style: { fontSize: 13 } },
+                  `当前工作区：${workspace.title}（只允许在本工作区内配对）`,
+                ),
+                mine.length === 0
+                  ? h(
+                      'div',
+                      { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+                      '这个会话还没有配对。',
+                    )
+                  : h(
+                      'div',
+                      { style: { display: 'grid', gap: 6 } },
+                      ...mine.map((pair) => {
+                        const isDeveloper = pair.developerSessionId === dialog.sessionId
+                        const peerId = isDeveloper
+                          ? pair.reviewerSessionId
+                          : pair.developerSessionId
+                        return h(
+                          'div',
+                          {
+                            key: `${pair.developerSessionId}->${pair.reviewerSessionId}`,
+                            style: {
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              border: '1px solid var(--dsw-border-default, #d0d5dd)',
+                              borderRadius: 8,
+                              padding: '6px 8px',
+                              fontSize: 13,
+                            },
+                          },
+                          h(
+                            'span',
+                            null,
+                            `${pair.name}：你是${isDeveloper ? '开发' : '评审'} → ${peerId}`,
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              disabled: busy,
+                              onClick: () => removePair(pair),
+                            },
+                            '解除这一对',
+                          ),
+                        )
+                      }),
+                    ),
+                h(
+                  'div',
+                  { style: { display: 'grid', gap: 6, marginTop: 4 } },
+                  h('strong', { style: { fontSize: 13 } }, '添加一对'),
+                  h(
+                    'select',
+                    {
+                      value: candidate,
+                      onChange: (event) => setCandidate(event.target.value),
+                      style: {
+                        width: '100%',
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        fontSize: 13,
+                      },
+                    },
+                    h('option', { value: '' }, '选择同工作区的另一个会话…'),
+                    ...candidates.map((id) =>
+                      h(
+                        'option',
+                        { key: id, value: id },
+                        `${id} · ${sessionsById[id]?.cwd ?? '(无 cwd)'} · ${sessionsById[id]?.running ? '运行中' : '空闲'}`,
+                      ),
+                    ),
+                  ),
+                  h(
+                    'select',
+                    {
+                      value: role,
+                      onChange: (event) => setRole(event.target.value),
+                      style: {
+                        width: '100%',
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        fontSize: 13,
+                      },
+                    },
+                    h('option', { value: 'developer' }, '本会话是开发，对方是评审'),
+                    h('option', { value: 'reviewer' }, '本会话是评审，对方是开发'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      disabled: busy || candidate.length === 0,
+                      onClick: addPair,
+                    },
+                    '添加配对',
+                  ),
+                ),
+              ),
+          message.length > 0
+            ? h('div', { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } }, message)
+            : null,
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'flex-end' } },
+            h('button', { type: 'button', onClick: closePairingDialog }, '关闭'),
+          ),
+        ),
+      )
     }
 
     return {
@@ -591,6 +926,26 @@ window.__ModuleLoader__.load({
               order: 30,
             },
             (props) => h(RelayHeaderBadge, { ...props, ctx }),
+          ),
+        )
+        ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.workspaces.session.menu.item',
+              id: 'session-relay-menu',
+              order: 50,
+            },
+            (props) => h(SessionRelayMenuItem, { ...props, ctx }),
+          ),
+        )
+        ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register(
+            {
+              name: 'shell.overlay',
+              id: 'session-relay-pairing-dialog',
+              order: 50,
+            },
+            (props) => h(PairingDialog, { ...props, ctx }),
           ),
         )
       },

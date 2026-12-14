@@ -76,6 +76,10 @@ export interface ReminderScheduler {
   cancel(taskId: string): Promise<void>
 }
 
+export interface WorkspacePolicy {
+  sameWorkspace(leftSessionId: string, rightSessionId: string): boolean
+}
+
 export interface Clock {
   now(): number
 }

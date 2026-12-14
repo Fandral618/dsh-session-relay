@@ -1,4 +1,4 @@
-import type { BudgetStore, DeliveryJournal, PairDirectory, RelayTransport, ReminderScheduler, ThreadLedger } from './ports.js';
+import type { BudgetStore, DeliveryJournal, PairDirectory, RelayTransport, ReminderScheduler, ThreadLedger, WorkspacePolicy } from './ports.js';
 import type { Delivery, Limits, MessageKind, Role, SessionSendResult, ThreadRecord, Verdict } from './types.js';
 export interface RelayServiceOptions {
     pairs: PairDirectory;
@@ -7,6 +7,7 @@ export interface RelayServiceOptions {
     journal: DeliveryJournal;
     threads: ThreadLedger;
     reminders?: ReminderScheduler;
+    workspace?: WorkspacePolicy;
     clock?: {
         now(): number;
     };

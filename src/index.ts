@@ -14,6 +14,7 @@ import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { ConfigPairDirectory } from './adapters/config-pair-directory.js'
 import { DshRelayTransport } from './adapters/dsh-transport.js'
 import { DshReminderScheduler } from './adapters/dsh-reminder-scheduler.js'
+import { DshWorkspacePolicy } from './adapters/dsh-workspace-policy.js'
 import { MemoryDeliveryJournal } from './adapters/memory-delivery-journal.js'
 import { MemoryThreadLedger } from './adapters/memory-thread-ledger.js'
 import { Config, fieldValue, positiveNumber } from './config.js'
@@ -64,6 +65,7 @@ export function apply(ctx: RelayContext, config: RelayConfig = {}): void {
     journal: new MemoryDeliveryJournal(),
     threads: new MemoryThreadLedger(),
     reminders: new DshReminderScheduler(ctx),
+    workspace: new DshWorkspacePolicy(ctx),
     limits: getLimits,
   })
 

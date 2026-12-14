@@ -5,7 +5,13 @@ import { MemoryDeliveryJournal } from '../lib/adapters/memory-delivery-journal.j
 import { MemoryThreadLedger } from '../lib/adapters/memory-thread-ledger.js'
 import { SlidingWindowBudget } from '../lib/core/budgets.js'
 import { RelayError } from '../lib/core/errors.js'
-import type { DeliveryRequest, RelayTransport, ReminderRequest, ReminderScheduler } from '../lib/core/ports.js'
+import type {
+  DeliveryRequest,
+  RelayTransport,
+  ReminderRequest,
+  ReminderScheduler,
+  WorkspacePolicy,
+} from '../lib/core/ports.js'
 import { RelayService, chooseDelivery } from '../lib/core/relay-service.js'
 import type { DeliveryReceipt, Limits } from '../lib/core/types.js'
 
@@ -51,7 +57,10 @@ class FakeReminders implements ReminderScheduler {
   }
 }
 
-function setup(limits: Partial<Limits> = {}) {
+function setup(
+  limits: Partial<Limits> = {},
+  workspace: WorkspacePolicy = { sameWorkspace: () => true },
+) {
   const state: Limits = {
     budgetEnabled: true,
     maxPerHour: 100,
@@ -75,6 +84,7 @@ function setup(limits: Partial<Limits> = {}) {
     journal: new MemoryDeliveryJournal(),
     threads,
     reminders,
+    workspace,
     limits: () => state,
   })
   return { service, transport, budgets, state, threads, reminders }
@@ -292,4 +302,14 @@ test('awaitReplySeconds schedules a reminder and a verdict cancels it', async ()
   })
   assert.deepEqual(reminders.cancelled, ['reminder-1'])
   assert.equal(threads.get(request.threadId!)?.reminderTaskId, undefined)
+})
+
+test('cross-workspace pairing is rejected by the host policy', async () => {
+  const { service, transport } = setup({}, { sameWorkspace: () => false })
+  await assert.rejects(
+    service.send({ callerSessionId: 'dev-a', text: 'hello', signal }),
+    (error: unknown) =>
+      error instanceof RelayError && error.code === 'SESSION_RELAY_CROSS_WORKSPACE',
+  )
+  assert.equal(transport.calls.length, 0)
 })

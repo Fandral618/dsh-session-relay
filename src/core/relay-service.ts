@@ -9,6 +9,7 @@ import type {
   RelayTransport,
   ReminderScheduler,
   ThreadLedger,
+  WorkspacePolicy,
 } from './ports.js'
 import type {
   Delivery,
@@ -27,6 +28,7 @@ export interface RelayServiceOptions {
   journal: DeliveryJournal
   threads: ThreadLedger
   reminders?: ReminderScheduler
+  workspace?: WorkspacePolicy
   clock?: { now(): number }
   limits: () => Limits
 }
@@ -85,6 +87,16 @@ export class RelayService {
   async send(input: SessionSendInput): Promise<SessionSendResult> {
     const { pairs, transport, budgets, journal, limits, threads, reminders } = this.deps
     const route = pairs.resolve(input.callerSessionId, input.pairHint)
+
+    if (
+      this.deps.workspace !== undefined &&
+      !this.deps.workspace.sameWorkspace(input.callerSessionId, route.peerId)
+    ) {
+      throw new RelayError(
+        'SESSION_RELAY_CROSS_WORKSPACE',
+        '会话中继只允许同一工作区内的会话配对；这两个会话不在同一个 Workspace。',
+      )
+    }
 
     if (input.to !== undefined && input.to !== route.peerRole) {
       throw new RelayError(

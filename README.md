@@ -7,6 +7,8 @@
 - **配置页**：插件页 → 已安装的 dsh-session-relay 详情页（直接显示）；组件行「配置」也可进入。
 - **会话头状态条**：已配对的会话头部显示 pair 名、角色与对端在线状态（点一下复制对端 session id）。
 - **会话选择器**：配置页可从当前会话列表里选开发/评审会话，不用手抄 session id。
+- **右键菜单配对**：会话右键菜单 →「会话中继…」→ 设当前会话角色、选同工作区对端、解除配对。
+- **只允许同工作区**：Host 和界面都会校验；跨 Workspace 的配对会被 `SESSION_RELAY_CROSS_WORKSPACE` 拒绝。
 - **请求 thread**：`kind=request/reply/verdict`、`threadId`、`replyTo`、`awaitReplySeconds`。
 
 ## 它做什么
@@ -34,6 +36,8 @@
 1. 打开要配对的两个会话，各自调用 `session_whoami`。
 2. 插件页 → 已安装 → dsh-session-relay（打开详情即可看到配置）→ 新增一对：名称、项目、开发会话 ID、评审会话 ID、启用。会话 ID 可以手填，也可以从下拉的会话列表里选。
 3. 保存。值写入插件的 `pairs` 配置，立即生效（不用重启）。
+
+也可以在侧边栏会话右键菜单里点 **「会话中继…」**：直接选角色、选同工作区的对端、添加或解除配对（不用打开插件页）。
 
 `pairs` 默认是**空数组**：会话 ID 只属于某一台机器，所以刻意不内置任何默认配对。等价的 profile 覆盖写法：
 
@@ -87,6 +91,7 @@
 - `budgetEnabled` 是预算开关，**默认关闭**：关闭时不限制消息条数和唤醒次数。打开后：每个调用方 `maxPerHour` 条/小时（默认 100）、每对 `maxAutoWakePerHour` 次 auto/schedule 唤醒/小时（默认 30）；仅成功投递才计数。预算为进程内内存态，DSH 重启后清零。
 - `maxHops`（默认 20）是独立的防循环保险丝：消息头带 `hop=N`，回复时传 `hop=N+1`；超过后 `auto`/`schedule` 被拒绝（改用 `queue` 仍可）。它与 `budgetEnabled` 无关，始终生效。
 - `maxTextLength`（默认 50000）始终生效。
+- 只允许**同一个 Workspace** 内的会话配对；`workspaceRegistry` 校验不通过时发送会报 `SESSION_RELAY_CROSS_WORKSPACE`。
 - `delivery=schedule` 需要 Schedule 服务。
 - 阻止循环的约定：给出 `PASS` 结论后不再回复。
 
@@ -100,11 +105,11 @@
 
 - TypeScript `strict` 源码在 `src/`，`tsc` 编译到 `lib/`（`npm run build`）。
 - **纯核心**（无 DSH 依赖，可单测）：`core/pairs.ts`（配对路由）、`core/budgets.ts`（滑动窗口预算）、`core/message-format.ts`（消息文本）。
-- **用例层**：`core/relay-service.ts`，依赖小端口：`PairDirectory`、`RelayTransport`、`BudgetStore`、`DeliveryJournal`、`ThreadLedger`、`ReminderScheduler`（`core/ports.ts`）。
-- **适配器**：`adapters/config-pair-directory.ts`（读 volatile config）、`adapters/dsh-transport.ts`（`sessionController.resolveAgent` → `steer`/`followup`；`queue` 用 `agent.send`；`schedule`）、`adapters/memory-delivery-journal.ts`（`exec.callId` 幂等）、`adapters/memory-thread-ledger.ts`、`adapters/dsh-reminder-scheduler.ts`。
+- **用例层**：`core/relay-service.ts`，依赖小端口：`PairDirectory`、`RelayTransport`、`BudgetStore`、`DeliveryJournal`、`ThreadLedger`、`ReminderScheduler`、`WorkspacePolicy`（`core/ports.ts`）。
+- **适配器**：`adapters/config-pair-directory.ts`（读 volatile config）、`adapters/dsh-transport.ts`（`sessionController.resolveAgent` → `steer`/`followup`；`queue` 用 `agent.send`；`schedule`）、`adapters/memory-delivery-journal.ts`（`exec.callId` 幂等）、`adapters/memory-thread-ledger.ts`、`adapters/dsh-reminder-scheduler.ts`、`adapters/dsh-workspace-policy.ts`。
 - `apply` 用 `AgentToolRegistry` 仅给已配对 Agent 提供 `session_send`，`systemPrompt.section` 的 text 也只为已配对 Agent 生成配对信息。
 - 客户端：`client.js` 注册 `plugins.row.config`（`form.state` / `form.mutate`）与 `conversation.session.header.utilities` 的只读状态条；状态条从 `ctx.configForms` mirror 读 pairs。
-- 测试：`node:test`，`npm run check` = strict typecheck + build + 19 个单测。
+- 测试：`node:test`，`npm run check` = strict typecheck + build + 20 个单测。
 
 ## 更新与卸载
 
