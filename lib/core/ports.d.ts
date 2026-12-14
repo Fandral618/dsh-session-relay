@@ -15,6 +15,7 @@ export interface DeliveryRequest {
     pairName: string;
     peerId: string;
     text: string;
+    hop: number;
     signal: AbortSignal;
 }
 export interface RelayTransport {

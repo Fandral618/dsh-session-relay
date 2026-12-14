@@ -17,10 +17,12 @@ export interface Route {
     peerId: string;
 }
 export interface Limits {
+    budgetEnabled: boolean;
     maxPerHour: number;
     maxTextLength: number;
     autoWake: boolean;
     maxAutoWakePerHour: number;
+    maxHops: number;
 }
 /** Receipt one transport delivery returns to the service. */
 export interface DeliveryReceipt {

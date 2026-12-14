@@ -5,6 +5,8 @@
 - **多对并存**：同一个 profile 里可以有多个项目，每个项目一对。
 - **三种投递方式**：`auto`（默认，插队/唤醒/恢复）、`queue`（只入队）、`schedule`（一次性 Schedule）。
 - **配置页**：插件页 → dsh-session-relay → session-relay 行的「配置」。
+- **会话头状态条**：已配对的会话头部显示 pair 名、角色与对端在线状态（点一下复制对端 session id）。
+- **会话选择器**：配置页可从当前会话列表里选开发/评审会话，不用手抄 session id。
 
 ## 它做什么
 
@@ -29,7 +31,7 @@
 ## 配置
 
 1. 打开要配对的两个会话，各自调用 `session_whoami`。
-2. 插件页 → dsh-session-relay → session-relay 行 → **配置** → 新增一对：名称、项目、开发会话 ID、评审会话 ID、启用。
+2. 插件页 → dsh-session-relay → session-relay 行 → **配置** → 新增一对：名称、项目、开发会话 ID、评审会话 ID、启用。会话 ID 可以手填，也可以从下拉的会话列表里选。
 3. 保存。值写入插件的 `pairs` 配置，立即生效（不用重启）。
 
 `pairs` 默认是**空数组**：会话 ID 只属于某一台机器，所以刻意不内置任何默认配对。等价的 profile 覆盖写法：
@@ -49,7 +51,7 @@
 
 | 工具 | 说明 |
 | --- | --- |
-| `session_send({ text, pair?, delivery? })` | 发给当前会话在配对中的对端。`pair` 只在会话属于多对时需要。 |
+| `session_send({ text, pair?, delivery?, hop? })` | 发给当前会话在配对中的对端。`pair` 只在会话属于多对时需要；`hop` 在回复中继消息时填消息头 hop+1（首发不填）。 |
 | `session_whoami()` | 返回当前会话 ID 与工作目录。 |
 
 `to` 和 `wake` 只作为旧版调用兼容保留：`to` 可填对端角色，`wake: false/true` 等价于 `delivery=queue/auto`，新调用不需要它们。
@@ -66,9 +68,9 @@
 
 ## 限制
 
-- 每个调用方：每小时 `maxPerHour` 条（默认 100），单条最长 `maxTextLength` 字符（默认 50000）；仅成功投递才计数。
-- 每对会话：每小时 `maxAutoWakePerHour` 次 auto/schedule 唤醒（默认 30），避免两个会话互相唤醒成死循环。超出后改用 `delivery=queue` 或等窗口重置。
-- 预算为进程内内存态：DSH 重启后清零。
+- `budgetEnabled` 是预算开关，**默认关闭**：关闭时不限制消息条数和唤醒次数。打开后：每个调用方 `maxPerHour` 条/小时（默认 100）、每对 `maxAutoWakePerHour` 次 auto/schedule 唤醒/小时（默认 30）；仅成功投递才计数。预算为进程内内存态，DSH 重启后清零。
+- `maxHops`（默认 20）是独立的防循环保险丝：消息头带 `hop=N`，回复时传 `hop=N+1`；超过后 `auto`/`schedule` 被拒绝（改用 `queue` 仍可）。它与 `budgetEnabled` 无关，始终生效。
+- `maxTextLength`（默认 50000）始终生效。
 - `delivery=schedule` 需要 Schedule 服务。
 - 阻止循环的约定：给出 `PASS` 结论后不再回复。
 
@@ -85,7 +87,8 @@
 - **用例层**：`core/relay-service.ts`，只依赖 4 个小端口：`PairDirectory`、`RelayTransport`、`BudgetStore`、`DeliveryJournal`（`core/ports.ts`）。
 - **适配器**：`adapters/config-pair-directory.ts`（读 volatile config）、`adapters/dsh-transport.ts`（`sessionController.resolveAgent` → `steer`/`followup`；`queue` 用 `agent.send`；`schedule`）、`adapters/memory-delivery-journal.ts`（`exec.callId` 幂等）。
 - `apply` 用 `AgentToolRegistry` 仅给已配对 Agent 提供 `session_send`，`systemPrompt.section` 的 text 也只为已配对 Agent 生成配对信息。
-- 测试：`node:test`，`npm run check` = strict typecheck + build + 15 个单测。
+- 客户端：`client.js` 注册 `plugins.row.config`（`form.state` / `form.mutate`）与 `conversation.session.header.utilities` 的只读状态条；状态条从 `ctx.configForms` mirror 读 pairs。
+- 测试：`node:test`，`npm run check` = strict typecheck + build + 16 个单测。
 
 ## 更新与卸载
 
@@ -93,7 +96,7 @@
 
 ## 兼容性
 
-需要 DSH 0.3.0-rc.1（`engines.dsh` 为 `^0.3.0-rc.1`），提供 `tools`、`agents`、`sessions`、`schedule`、`sessionController`、`systemPrompt`、`workspaceRegistry` 的 Host，以及 web 客户端插槽 `plugins.row.config`。已在 DSH 桌面版 profile 上验证；未测试其他 host。
+需要 DSH 0.3.0-rc.1（`engines.dsh` 为 `^0.3.0-rc.1`），提供 `tools`、`agents`、`sessions`、`schedule`、`sessionController`、`systemPrompt`、`workspaceRegistry` 的 Host，以及 web 客户端插槽 `plugins.row.config`、`conversation.session.header.utilities`。已在 DSH 桌面版 profile 上验证；未测试其他 host。
 
 ## 许可证
 

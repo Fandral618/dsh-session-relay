@@ -14,6 +14,8 @@ export interface SessionSendInput {
     to?: Role;
     delivery?: Delivery;
     wake?: boolean;
+    /** Chain depth carried from the relay message header (default 1). */
+    hop?: number;
     signal: AbortSignal;
     /** Stable key (tool call id) used to make a retried call idempotent. */
     idempotencyKey?: string;

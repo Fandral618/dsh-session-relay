@@ -4,6 +4,8 @@ export interface RelayConfig {
     maxTextLength?: unknown;
     autoWake?: unknown;
     maxAutoWakePerHour?: unknown;
+    budgetEnabled?: unknown;
+    maxHops?: unknown;
 }
 export declare const Config: import("@deepseek-ai/schemastery").Schema;
 /**

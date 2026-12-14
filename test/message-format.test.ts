@@ -26,11 +26,12 @@ test('relayBlocks carries the sender and pair in the header', () => {
     callerRole: 'developer',
     callerSessionId: 'session-dev',
     pairName: 'Trade',
+    hop: 1,
     note: '本条唤醒你开一个新回合。',
     body: '请评审这个提交。',
   })
   assert.equal(blocks.length, 2)
-  assert.match(blocks[0]?.text ?? '', /\[session-relay\/auto\]/)
+  assert.match(blocks[0]?.text ?? '', /\[session-relay\/auto hop=1\]/)
   assert.match(blocks[0]?.text ?? '', /来自开发会话 session-dev/)
   assert.match(blocks[0]?.text ?? '', /pair: Trade/)
   assert.match(blocks[0]?.text ?? '', /不是人类输入/)
@@ -40,8 +41,9 @@ test('relayBlocks carries the sender and pair in the header', () => {
     callerRole: 'developer',
     callerSessionId: 'session-dev',
     pairName: 'Trade',
+    hop: 1,
     note: 'n',
     body: 'b',
   })
-  assert.match(text, /\[session-relay\/auto\][\s\S]*\n\nb/)
+  assert.match(text, /\[session-relay\/auto hop=1\][\s\S]*\n\nb/)
 })

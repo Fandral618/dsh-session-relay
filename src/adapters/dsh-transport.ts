@@ -42,7 +42,7 @@ export class DshRelayTransport implements RelayTransport {
   }
 
   async deliver(input: DeliveryRequest): Promise<DeliveryReceipt> {
-    const { callerSessionId, callerRole, pairName, peerId, text, delivery, signal } = input
+    const { callerSessionId, callerRole, pairName, peerId, text, delivery, hop, signal } = input
     this.assertUnarchived(peerId)
 
     if (delivery === 'schedule') {
@@ -52,6 +52,7 @@ export class DshRelayTransport implements RelayTransport {
         callerRole,
         callerSessionId,
         pairName,
+        hop,
         note,
         body: text,
       })
@@ -92,7 +93,7 @@ export class DshRelayTransport implements RelayTransport {
     if (delivery === 'queue') {
       const note = deliveryNote('queue', 'queue')
       const message = this.asUserMessage(
-        relayBlocks({ delivery, callerRole, callerSessionId, pairName, note, body: text }),
+        relayBlocks({ delivery, callerRole, callerSessionId, pairName, hop, note, body: text }),
         callerSessionId,
       )
       agent.send(message, 'next-turn', false)
@@ -110,7 +111,7 @@ export class DshRelayTransport implements RelayTransport {
     const state = running ? 'running' : wasLive ? 'idle' : 'cold'
     const note = deliveryNote('auto', state)
     const message = this.asUserMessage(
-      relayBlocks({ delivery, callerRole, callerSessionId, pairName, note, body: text }),
+      relayBlocks({ delivery, callerRole, callerSessionId, pairName, hop, note, body: text }),
       callerSessionId,
     )
     if (running) agent.steer(message)

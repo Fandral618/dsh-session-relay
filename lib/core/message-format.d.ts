@@ -12,6 +12,7 @@ export interface RelayBlocksInput {
     callerRole: Role;
     callerSessionId: string;
     pairName: string;
+    hop: number;
     note: string;
     body: string;
 }

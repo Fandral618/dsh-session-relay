@@ -1,11 +1,10 @@
 /**
- * session-relay 的浏览器侧：插件行配置页（plugins.row.config）。
+ * session-relay 的浏览器侧。
  *
- * 页面使用插件管理器随 props 传入的 ConfigPageForm：
- *   form.state  : ConfigFormSnapshot
- *   form.mutate(ops, expectedRevision)
- * 不再通过 configForms 服务按名字猜命名空间，也不再注册已删除的
- * settings.plugins.tab 插槽。
+ * 1) plugins.row.config：插件行配置页，使用插件管理器传入的 ConfigPageForm
+ *    （form.state / form.mutate，不再靠 configForms 猜命名空间）。
+ * 2) conversation.session.header.utilities：会话头的小状态条，显示当前
+ *    session 的配对、对端与在线状态；只读 ctx.configForms 的 mirror。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-session-relay',
@@ -31,6 +30,19 @@ window.__ModuleLoader__.load({
         enabled: pair?.enabled !== false,
       }))
 
+    const snapshotDraft = (snapshot) => {
+      const value = snapshot?.value ?? {}
+      return {
+        pairs: normalizePairs(value.pairs),
+        budgetEnabled: value.budgetEnabled === true,
+        maxPerHour: String(value.maxPerHour ?? 100),
+        maxTextLength: String(value.maxTextLength ?? 50000),
+        autoWake: value.autoWake !== false,
+        maxAutoWakePerHour: String(value.maxAutoWakePerHour ?? 30),
+        maxHops: String(value.maxHops ?? 20),
+      }
+    }
+
     const labelStyle = {
       display: 'block',
       fontSize: 12,
@@ -52,8 +64,6 @@ window.__ModuleLoader__.load({
       border: '1px solid var(--dsw-border-default, #d0d5dd)',
       borderRadius: 10,
       padding: 12,
-      display: 'grid',
-      gap: 10,
     }
     const buttonStyle = {
       padding: '5px 10px',
@@ -81,22 +91,35 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    function PairsPage({ view, form }) {
+    function validateNumbers(draft) {
+      for (const [key, label] of [
+        ['maxPerHour', '消息/小时上限'],
+        ['maxTextLength', '单条消息最大长度'],
+        ['maxAutoWakePerHour', '自动唤醒/小时上限'],
+        ['maxHops', '最大 hop'],
+      ]) {
+        const number = Number(draft[key])
+        if (!Number.isFinite(number) || number < 1) return `${label} 必须是大于等于 1 的数字`
+      }
+      return undefined
+    }
+
+    function PairsPage({ view, form, useSessions }) {
       const snapshot = form?.state
-      const [draft, setDraft] = useState([])
+      const [draft, setDraft] = useState(() => snapshotDraft(snapshot))
       const [dirty, setDirty] = useState(false)
       const [status, setStatus] = useState('')
       const [saving, setSaving] = useState(false)
+      const sessionsById = useSessions((state) => state.byId)
 
       useEffect(() => {
         if (dirty) return
-        setDraft(normalizePairs(snapshot?.value?.pairs))
+        setDraft(snapshotDraft(snapshot))
       }, [snapshot?.value, snapshot?.revision, dirty])
 
       if (view === 'summary') {
         return h('span', null, `${normalizePairs(snapshot?.value?.pairs).length} 对会话`)
       }
-
       if (form === undefined || snapshot === undefined) {
         return h(
           'div',
@@ -106,46 +129,71 @@ window.__ModuleLoader__.load({
       }
 
       const writable = snapshot.writable !== false
-      const pairs = draft
+      const sessionOptions = Object.values(sessionsById ?? {})
+        .filter((session) => session.origin !== 'subagent' && session.blank !== true)
+        .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+        .slice(0, 80)
 
-      const edit = (index, field, value) => {
+      const touch = (patch) => {
         setDirty(true)
         setStatus('')
-        setDraft((current) => current.map((pair, i) => (i === index ? { ...pair, [field]: value } : pair)))
+        setDraft((current) => ({ ...current, ...patch }))
+      }
+      const editPair = (index, field, value) => {
+        setDirty(true)
+        setStatus('')
+        setDraft((current) => ({
+          ...current,
+          pairs: current.pairs.map((pair, i) => (i === index ? { ...pair, [field]: value } : pair)),
+        }))
       }
       const addPair = () => {
         setDirty(true)
         setStatus('')
-        setDraft((current) => [...current, emptyPair()])
+        setDraft((current) => ({ ...current, pairs: [...current.pairs, emptyPair()] }))
       }
       const removePair = (index) => {
         setDirty(true)
         setStatus('')
-        setDraft((current) => current.filter((_, i) => i !== index))
+        setDraft((current) => ({ ...current, pairs: current.pairs.filter((_, i) => i !== index) }))
       }
       const reset = () => {
-        setDraft(normalizePairs(snapshot.value?.pairs))
+        setDraft(snapshotDraft(snapshot))
         setDirty(false)
         setStatus('')
       }
       const save = async () => {
-        const cleaned = pairs.map((pair) => ({
+        const cleaned = draft.pairs.map((pair) => ({
+          ...pair,
           name: pair.name.trim(),
           project: pair.project.trim(),
           developerSessionId: pair.developerSessionId.trim(),
           reviewerSessionId: pair.reviewerSessionId.trim(),
           enabled: pair.enabled !== false,
         }))
-        const issue = validateDraft(cleaned)
+        const issue = validateDraft(cleaned) ?? validateNumbers(draft)
         if (issue !== undefined) {
           setStatus(issue)
           return
         }
-        const value = cleaned.filter((pair) => pair.developerSessionId.length > 0)
+        const payload = {
+          pairs: cleaned.filter((pair) => pair.developerSessionId.length > 0),
+          budgetEnabled: draft.budgetEnabled === true,
+          maxPerHour: Number(draft.maxPerHour),
+          maxTextLength: Number(draft.maxTextLength),
+          autoWake: draft.autoWake !== false,
+          maxAutoWakePerHour: Number(draft.maxAutoWakePerHour),
+          maxHops: Number(draft.maxHops),
+        }
         setSaving(true)
         setStatus('保存中…')
         try {
-          const ok = await form.mutate([{ op: 'set', path: ['pairs'], value }], snapshot.revision)
+          const operations = Object.entries(payload).map(([key, value]) => ({
+            op: 'set',
+            path: [key],
+            value,
+          }))
+          const ok = await form.mutate(operations, snapshot.revision)
           if (ok) {
             setDirty(false)
             setStatus('已保存')
@@ -159,6 +207,27 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const selectSession = (index, field, value) => {
+        if (value.length > 0) editPair(index, field, value)
+      }
+      const sessionSelect = (index, field, currentValue) =>
+        h(
+          'select',
+          {
+            style: { ...inputStyle, marginTop: 4, color: 'var(--dsw-text-secondary, #667085)' },
+            value: '',
+            onChange: (event) => selectSession(index, field, event.target.value),
+          },
+          h('option', { value: '' }, '从会话列表选择…'),
+          ...sessionOptions.map((session) =>
+            h(
+              'option',
+              { key: session.sessionId, value: session.sessionId },
+              `${session.sessionId} · ${session.cwd ?? '(无 cwd)'} · ${session.running ? '运行中' : '空闲'}`,
+            ),
+          ),
+        )
+
       return h(
         'div',
         { style: { display: 'grid', gap: 12, maxWidth: 900 } },
@@ -167,19 +236,19 @@ window.__ModuleLoader__.load({
           { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
           '每一对把两个独立会话配成“开发 ↔ 评审”。在目标会话里调用 ',
           h('code', null, 'session_whoami'),
-          ' 可以读到它的会话 ID；保存后立即生效。',
+          ' 可以读到它的会话 ID；也可以从下面的会话列表选择。保存后立即生效。',
         ),
-        pairs.length === 0
+        draft.pairs.length === 0
           ? h(
               'div',
               { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
               '还没有配对。点“添加一对”开始。',
             )
           : null,
-        pairs.map((pair, index) =>
+        draft.pairs.map((pair, index) =>
           h(
             'div',
-            { key: index, style: cardStyle },
+            { key: index, style: { ...cardStyle, display: 'grid', gap: 10 } },
             h(
               'div',
               { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
@@ -190,7 +259,7 @@ window.__ModuleLoader__.load({
                 h('input', {
                   type: 'checkbox',
                   checked: pair.enabled !== false,
-                  onChange: (event) => edit(index, 'enabled', event.target.checked),
+                  onChange: (event) => editPair(index, 'enabled', event.target.checked),
                 }),
                 '启用',
               ),
@@ -206,7 +275,7 @@ window.__ModuleLoader__.load({
                   style: inputStyle,
                   value: pair.name,
                   placeholder: '例如 Trade-T00',
-                  onChange: (event) => edit(index, 'name', event.target.value),
+                  onChange: (event) => editPair(index, 'name', event.target.value),
                 }),
               ),
               h(
@@ -217,7 +286,7 @@ window.__ModuleLoader__.load({
                   style: inputStyle,
                   value: pair.project,
                   placeholder: '例如 Trade',
-                  onChange: (event) => edit(index, 'project', event.target.value),
+                  onChange: (event) => editPair(index, 'project', event.target.value),
                 }),
               ),
             ),
@@ -229,8 +298,9 @@ window.__ModuleLoader__.load({
                 style: inputStyle,
                 value: pair.developerSessionId,
                 placeholder: 'session-…',
-                onChange: (event) => edit(index, 'developerSessionId', event.target.value),
+                onChange: (event) => editPair(index, 'developerSessionId', event.target.value),
               }),
+              sessionSelect(index, 'developerSessionId', pair.developerSessionId),
             ),
             h(
               'label',
@@ -240,8 +310,9 @@ window.__ModuleLoader__.load({
                 style: inputStyle,
                 value: pair.reviewerSessionId,
                 placeholder: 'session-…',
-                onChange: (event) => edit(index, 'reviewerSessionId', event.target.value),
+                onChange: (event) => editPair(index, 'reviewerSessionId', event.target.value),
               }),
+              sessionSelect(index, 'reviewerSessionId', pair.reviewerSessionId),
             ),
             h(
               'div',
@@ -251,6 +322,85 @@ window.__ModuleLoader__.load({
                 { type: 'button', style: { ...buttonStyle, color: '#b42318' }, onClick: () => removePair(index) },
                 '删除这一对',
               ),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { style: { ...cardStyle, display: 'grid', gap: 8 } },
+          h('strong', { style: { fontSize: 13 } }, '发送设置'),
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 } },
+            h('input', {
+              type: 'checkbox',
+              checked: draft.autoWake !== false,
+              onChange: (event) => touch({ autoWake: event.target.checked }),
+            }),
+            '默认允许自动唤醒（autoWake）',
+          ),
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 } },
+            h('input', {
+              type: 'checkbox',
+              checked: draft.budgetEnabled === true,
+              onChange: (event) => touch({ budgetEnabled: event.target.checked }),
+            }),
+            '启用预算上限（默认关闭；关闭时消息与唤醒不设上限）',
+          ),
+          h(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 10 } },
+            h(
+              'label',
+              null,
+              h('span', { style: labelStyle }, '单条最大长度 maxTextLength'),
+              h('input', {
+                style: inputStyle,
+                type: 'number',
+                min: 1,
+                value: draft.maxTextLength,
+                onChange: (event) => touch({ maxTextLength: event.target.value }),
+              }),
+            ),
+            h(
+              'label',
+              null,
+              h('span', { style: labelStyle }, '最大 hop maxHops'),
+              h('input', {
+                style: inputStyle,
+                type: 'number',
+                min: 1,
+                value: draft.maxHops,
+                onChange: (event) => touch({ maxHops: event.target.value }),
+              }),
+            ),
+            h(
+              'label',
+              { style: { opacity: draft.budgetEnabled ? 1 : 0.45 } },
+              h('span', { style: labelStyle }, '消息/小时 maxPerHour'),
+              h('input', {
+                style: inputStyle,
+                type: 'number',
+                min: 1,
+                disabled: !draft.budgetEnabled,
+                value: draft.maxPerHour,
+                onChange: (event) => touch({ maxPerHour: event.target.value }),
+              }),
+            ),
+            h(
+              'label',
+              { style: { opacity: draft.budgetEnabled ? 1 : 0.45 } },
+              h('span', { style: labelStyle }, '唤醒/小时 maxAutoWakePerHour'),
+              h('input', {
+                style: inputStyle,
+                type: 'number',
+                min: 1,
+                disabled: !draft.budgetEnabled,
+                value: draft.maxAutoWakePerHour,
+                onChange: (event) => touch({ maxAutoWakePerHour: event.target.value }),
+              }),
             ),
           ),
         ),
@@ -289,17 +439,91 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Subscribe to the config mirror and return the session-relay namespace value. */
+    function useRelayConfigView(ctx) {
+      const [view, setView] = useState(() => ctx.configForms.describe().getSnapshot().view)
+      useEffect(() => {
+        const mirror = ctx.configForms.describe()
+        const read = () => setView(mirror.getSnapshot().view)
+        read()
+        const unsubscribe = mirror.subscribe(read)
+        Promise.resolve(mirror.ensure?.()).then(read, () => {})
+        return unsubscribe
+      }, [ctx])
+      const row = view?.namespaces?.find(
+        (item) => typeof item?.ns === 'string' && item.ns.includes('session-relay'),
+      )
+      return row
+    }
+
+    function RelayHeaderBadge({ sessionId, useSessions, ctx }) {
+      const configRow = useRelayConfigView(ctx)
+      const pairs = normalizePairs(configRow?.value?.pairs)
+      const match = pairs.find(
+        (pair) =>
+          pair.enabled &&
+          (pair.developerSessionId === sessionId || pair.reviewerSessionId === sessionId),
+      )
+      const role = match === undefined ? undefined : match.developerSessionId === sessionId ? 'developer' : 'reviewer'
+      const peerId =
+        match === undefined
+          ? undefined
+          : role === 'developer'
+            ? match.reviewerSessionId
+            : match.developerSessionId
+      const peer = useSessions((state) => (peerId === undefined ? undefined : state.byId[peerId]))
+
+      if (match === undefined || peerId === undefined) return null
+      const online = peer?.agentAvailable === true
+      return h(
+        'div',
+        {
+          title: `会话中继：${match.name} · 你是${role === 'developer' ? '开发' : '评审'} · 对端 ${peerId}（点击复制）`,
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            height: 24,
+            padding: '0 8px',
+            borderRadius: 999,
+            border: '1px solid var(--dsw-border-default, #d0d5dd)',
+            fontSize: 12,
+            color: 'var(--dsw-text-secondary, #667085)',
+            cursor: 'pointer',
+            userSelect: 'none',
+          },
+          onClick: () => {
+            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(peerId).catch(() => {})
+            }
+          },
+        },
+        h('span', null, '中继'),
+        h('span', null, `${match.name}`),
+        h('span', { style: { color: online ? '#12b76a' : '#98a2b3' } }, online ? '● 在线' : '○ 离线'),
+      )
+    }
+
     return {
-      inject: ['slots'],
+      inject: ['slots', 'configForms'],
       apply(ctx) {
-        const Bound = (props) => h(PairsPage, props)
         ctx.slots.inject('plugins.row.config', () =>
           ctx.slots.register(
             {
               name: 'plugins.row.config',
               key: 'dsh-session-relay#session-relay',
             },
-            Bound,
+            (props) => h(PairsPage, props),
+          ),
+        )
+        ctx.slots.inject('conversation.session.header.utilities', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.session.header.utilities',
+              id: 'session-relay-status',
+              order: 30,
+            },
+            (props) => h(RelayHeaderBadge, { ...props, ctx }),
           ),
         )
       },

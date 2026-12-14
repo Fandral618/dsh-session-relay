@@ -40,10 +40,12 @@ class FakeTransport implements RelayTransport {
 
 function setup(limits: Partial<Limits> = {}) {
   const state: Limits = {
+    budgetEnabled: true,
     maxPerHour: 100,
     maxTextLength: 1000,
     autoWake: true,
     maxAutoWakePerHour: 30,
+    maxHops: 20,
     ...limits,
   }
   const transport = new FakeTransport()
@@ -73,6 +75,7 @@ test('RelayService routes a developer call to the reviewer and returns a full re
   assert.equal(transport.calls[0]?.callerRole, 'developer')
   assert.equal(transport.calls[0]?.peerRole, 'reviewer')
   assert.equal(transport.calls[0]?.text, 'hi')
+  assert.equal(transport.calls[0]?.hop, 1)
   assert.equal(result.delivered, 'steered')
   assert.equal(result.direction, 'reviewer')
   assert.equal(result.pair, 'Trade')
@@ -143,4 +146,23 @@ test('idempotencyKey returns the first receipt without a second delivery', async
   const second = await service.send({ callerSessionId: 'dev-a', text: 'other', signal, idempotencyKey: 'call-1' })
   assert.equal(transport.calls.length, 1)
   assert.deepEqual(second, first)
+})
+
+test('budgetEnabled=false skips both budgets but maxHops still guards the chain', async () => {
+  const { service, transport } = setup({
+    budgetEnabled: false,
+    maxPerHour: 1,
+    maxAutoWakePerHour: 1,
+    maxHops: 1,
+  })
+  await service.send({ callerSessionId: 'dev-a', text: 'one', signal })
+  await service.send({ callerSessionId: 'dev-a', text: 'two', signal })
+  assert.equal(transport.calls.length, 2)
+
+  await assert.rejects(
+    service.send({ callerSessionId: 'dev-a', text: 'three', hop: 2, signal }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_MAX_HOPS',
+  )
+  await service.send({ callerSessionId: 'dev-a', text: 'three', hop: 2, delivery: 'queue', signal })
+  assert.equal(transport.calls.length, 3)
 })

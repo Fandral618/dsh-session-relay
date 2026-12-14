@@ -19,6 +19,8 @@ export interface SessionSendInput {
   to?: Role
   delivery?: Delivery
   wake?: boolean
+  /** Chain depth carried from the relay message header (default 1). */
+  hop?: number
   signal: AbortSignal
   /** Stable key (tool call id) used to make a retried call idempotent. */
   idempotencyKey?: string
@@ -68,23 +70,33 @@ export class RelayService {
     }
 
     const delivery = chooseDelivery(input.delivery, input.wake, current.autoWake)
+    const hop =
+      input.hop !== undefined && Number.isInteger(input.hop) && input.hop > 0 ? input.hop : 1
+    if (delivery !== 'queue' && hop > current.maxHops) {
+      throw new RelayError(
+        'SESSION_RELAY_MAX_HOPS',
+        `会话中继的链式 hop=${hop} 超过 maxHops=${current.maxHops}，停止自动唤醒；如需继续请改用 delivery=queue`,
+      )
+    }
     const idempotencyKey =
       input.idempotencyKey === undefined ? undefined : `session-send:${input.idempotencyKey}`
     const prior =
       idempotencyKey === undefined ? undefined : journal.recall(idempotencyKey)
     if (prior !== undefined) return prior
 
-    if (!budgets.messages.canTake(input.callerSessionId)) {
-      throw new RelayError(
-        'SESSION_RELAY_RATE_LIMITED',
-        `已触发 session_send 频率限制（${current.maxPerHour} 条/小时）`,
-      )
-    }
-    if (delivery !== 'queue' && !budgets.wakes.canTake(route.pair.name)) {
-      throw new RelayError(
-        'SESSION_RELAY_WAKE_BUDGET_EXHAUSTED',
-        `自动唤醒预算已用完（${current.maxAutoWakePerHour} 条/小时）；改用 delivery=queue 追加，或等窗口重置`,
-      )
+    if (current.budgetEnabled) {
+      if (!budgets.messages.canTake(input.callerSessionId)) {
+        throw new RelayError(
+          'SESSION_RELAY_RATE_LIMITED',
+          `已触发 session_send 频率限制（${current.maxPerHour} 条/小时）`,
+        )
+      }
+      if (delivery !== 'queue' && !budgets.wakes.canTake(route.pair.name)) {
+        throw new RelayError(
+          'SESSION_RELAY_WAKE_BUDGET_EXHAUSTED',
+          `自动唤醒预算已用完（${current.maxAutoWakePerHour} 条/小时）；改用 delivery=queue 追加，或等窗口重置`,
+        )
+      }
     }
 
     const receipt = await transport.deliver({
@@ -95,6 +107,7 @@ export class RelayService {
       pairName: route.pair.name,
       peerId: route.peerId,
       text: bodyText,
+      hop,
       signal: input.signal,
     })
 
@@ -108,8 +121,10 @@ export class RelayService {
     }
 
     // Record only successful deliveries: a failed delivery does not consume quota.
-    budgets.messages.record(input.callerSessionId)
-    if (delivery !== 'queue') budgets.wakes.record(route.pair.name)
+    if (current.budgetEnabled) {
+      budgets.messages.record(input.callerSessionId)
+      if (delivery !== 'queue') budgets.wakes.record(route.pair.name)
+    }
     if (idempotencyKey !== undefined) journal.remember(idempotencyKey, result)
 
     return result

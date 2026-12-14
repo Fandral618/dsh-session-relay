@@ -25,6 +25,7 @@ export interface RelayBlocksInput {
   callerRole: Role
   callerSessionId: string
   pairName: string
+  hop: number
   note: string
   body: string
 }
@@ -36,7 +37,7 @@ export interface RelayBlocksInput {
  */
 export function relayBlocks(input: RelayBlocksInput): RelayTextBlock[] {
   const header =
-    `[session-relay/${input.delivery}] 来自${roleLabel(input.callerRole)}会话 ${input.callerSessionId}` +
+    `[session-relay/${input.delivery} hop=${input.hop}] 来自${roleLabel(input.callerRole)}会话 ${input.callerSessionId}` +
     `（pair: ${input.pairName}）的自动投递。不是人类输入；${input.note}`
   return [
     { type: 'text', text: header },

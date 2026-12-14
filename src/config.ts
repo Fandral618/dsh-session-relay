@@ -7,6 +7,8 @@ export interface RelayConfig {
   maxTextLength?: unknown
   autoWake?: unknown
   maxAutoWakePerHour?: unknown
+  budgetEnabled?: unknown
+  maxHops?: unknown
 }
 
 export const Config = z.object({
@@ -26,6 +28,8 @@ export const Config = z.object({
   maxTextLength: z.number().min(1).default(50000).volatile(),
   autoWake: z.boolean().default(true).volatile(),
   maxAutoWakePerHour: z.number().min(1).default(30).volatile(),
+  budgetEnabled: z.boolean().default(false).volatile(),
+  maxHops: z.number().min(1).default(20).volatile(),
 })
 
 /**

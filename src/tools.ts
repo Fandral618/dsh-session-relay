@@ -29,6 +29,11 @@ export function createSessionSendTool(service: RelayService) {
           'auto（默认）：运行中的对端在下一个 step 被插队引导，空闲对端被唤醒，冷会话被恢复。' +
           'schedule：以一次性 Schedule 投递到对端下一回合（可审计）。queue：只追加不唤醒。',
       },
+      hop: {
+        type: 'number',
+        description:
+          '收到中继消息时，把消息头里的 hop 值加 1 传入；主动首发不填（默认 1）。超过 maxHops 时 auto/schedule 会被拒绝。',
+      },
       to: {
         type: 'string',
         enum: ['developer', 'reviewer'],
@@ -81,6 +86,7 @@ export function createSessionSendTool(service: RelayService) {
             ? (args.delivery as Delivery)
             : undefined,
         wake: typeof args.wake === 'boolean' ? args.wake : undefined,
+        hop: typeof args.hop === 'number' ? args.hop : undefined,
         signal: exec.signal as AbortSignal,
         idempotencyKey:
           typeof exec.callId === 'string' ? `${callerSessionId}:${exec.callId}` : undefined,
