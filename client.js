@@ -504,9 +504,76 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Adapter that exposes the configForms ConfigForm through the same
+     * { state, mutate } shape the row.config page receives from the owner.
+     * plugins.bundle.config has no single owner-supplied form.
+     */
+    function useRelayFormAdapter(ctx) {
+      const [form, setForm] = useState(undefined)
+      const [state, setState] = useState(undefined)
+      useEffect(() => {
+        const mirror = ctx.configForms.describe()
+        let stopForm = () => {}
+        const pick = () => {
+          const view = mirror.getSnapshot().view
+          const row = view?.namespaces?.find(
+            (item) => typeof item?.ns === 'string' && item.ns.includes('session-relay'),
+          )
+          if (row === undefined) {
+            stopForm()
+            stopForm = () => {}
+            setForm(undefined)
+            setState(undefined)
+            return
+          }
+          const found = ctx.configForms.get(row.ns)
+          setForm(found)
+          setState(found.getSnapshot())
+          stopForm()
+          stopForm = found.subscribe(() => setState(found.getSnapshot()))
+        }
+        const stopMirror = mirror.subscribe(pick)
+        pick()
+        Promise.resolve(mirror.ensure?.()).then(pick, () => {})
+        return () => {
+          stopMirror()
+          stopForm()
+        }
+      }, [ctx])
+      if (form === undefined || state === undefined) return undefined
+      return {
+        state,
+        mutate: (operations, expectedRevision) => form.mutate(operations, expectedRevision),
+      }
+    }
+
+    function BundleConfigPage({ ctx, useSessions }) {
+      const form = useRelayFormAdapter(ctx)
+      if (form === undefined) {
+        return h(
+          'div',
+          { style: { padding: 12, fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+          '正在加载会话中继配置…',
+        )
+      }
+      return h(PairsPage, { view: 'page', form, useSessions })
+    }
+
     return {
       inject: ['slots', 'configForms'],
       apply(ctx) {
+        // Bundle detail page: make the same editor visible right after opening
+        // dsh-session-relay, without having to find the row's configure control.
+        ctx.slots.inject('plugins.bundle.config', () =>
+          ctx.slots.register(
+            {
+              name: 'plugins.bundle.config',
+              key: 'dsh-session-relay',
+            },
+            (props) => h(BundleConfigPage, { ...props, ctx }),
+          ),
+        )
         ctx.slots.inject('plugins.row.config', () =>
           ctx.slots.register(
             {
