@@ -279,6 +279,62 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** A DSH-token button; native <button> chrome looks foreign beside primitives. */
+    function RelayButton({ children, variant = 'secondary', disabled = false, onClick }) {
+      const [hovered, setHovered] = useState(false)
+      const primary = variant === 'primary'
+      const ghost = variant === 'ghost'
+      return h(
+        'button',
+        {
+          type: 'button',
+          disabled,
+          onClick,
+          onMouseEnter: () => setHovered(true),
+          onMouseLeave: () => setHovered(false),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            width: 'fit-content',
+            justifySelf: 'start',
+            boxSizing: 'border-box',
+            minHeight: 28,
+            padding: '4px 10px',
+            borderRadius: 'var(--dsw-radius-md, 8px)',
+            border: ghost || primary ? '1px solid transparent' : '1px solid var(--dsw-alias-border-l2, #d0d5dd)',
+            background: disabled
+              ? primary
+                ? 'var(--dsw-alias-bg-layer-2, #eef0f3)'
+                : 'transparent'
+              : primary
+                ? 'var(--dsw-alias-brand-primary, #2563eb)'
+                : hovered
+                  ? 'var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06))'
+                  : 'transparent',
+            color: disabled
+              ? 'var(--dsw-alias-label-secondary, #98a2b3)'
+              : primary
+                ? '#fff'
+                : ghost
+                  ? 'var(--dsw-alias-label-secondary, #667085)'
+                  : 'var(--dsw-alias-label-primary, inherit)',
+            opacity: disabled ? 0.55 : primary && hovered ? 0.9 : 1,
+            cursor: disabled ? 'not-allowed' : 'pointer',
+            fontFamily: 'inherit',
+            fontSize: 13,
+            fontWeight: 'normal',
+            lineHeight: '20px',
+            textAlign: 'center',
+            appearance: 'none',
+            WebkitAppearance: 'none',
+          },
+        },
+        children,
+      )
+    }
+
     function PairsPage({ view, form, useSessions, useWorkspaces }) {
       const snapshot = form?.state
       const [draft, setDraft] = useState(() => snapshotDraft(snapshot))
@@ -1004,11 +1060,6 @@ window.__ModuleLoader__.load({
           'div',
           { style: cardStyle, onClick: (event) => event.stopPropagation() },
           h('strong', { style: { fontSize: 16 } }, '会话中继'),
-          h(
-            'div',
-            { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
-            dialog.displayTitle || dialog.sessionId,
-          ),
           workspace === undefined
             ? h(
                 'div',
@@ -1058,9 +1109,9 @@ window.__ModuleLoader__.load({
                             `${pair.name}：你是${isDeveloper ? '开发' : '评审'} → ${peerId}`,
                           ),
                           h(
-                            'button',
+                            RelayButton,
                             {
-                              type: 'button',
+                              variant: 'secondary',
                               disabled: busy,
                               onClick: () => removePair(pair),
                             },
@@ -1095,9 +1146,9 @@ window.__ModuleLoader__.load({
                     ],
                   }),
                   h(
-                    'button',
+                    RelayButton,
                     {
-                      type: 'button',
+                      variant: 'primary',
                       disabled: busy || candidate.length === 0,
                       onClick: addPair,
                     },
@@ -1111,7 +1162,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { display: 'flex', justifyContent: 'flex-end' } },
-            h('button', { type: 'button', onClick: closePairingDialog }, '关闭'),
+            h(RelayButton, { variant: 'ghost', onClick: closePairingDialog }, '关闭'),
           ),
         ),
       )
