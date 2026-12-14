@@ -605,11 +605,39 @@ window.__ModuleLoader__.load({
 
     function SessionRelayMenuItem({ sessionId, displayTitle, useMenuOpenState }) {
       const [, setMenuOpen] = useMenuOpenState()
+      const [hovered, setHovered] = useState(false)
       return h(
         'button',
         {
           type: 'button',
           role: 'menuitem',
+          // The menu's built-in rows use the primitives' MenuRow styles. Match
+          // their rhythm/colour tokens so the entry looks native in both the
+          // stock theme and the Claude-style skin.
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            width: '100%',
+            minHeight: 'var(--dsh-menu-row-height, 34px)',
+            boxSizing: 'border-box',
+            padding: '6px 8px',
+            margin: 0,
+            border: 'none',
+            borderRadius: 'var(--dsw-radius-md, 6px)',
+            background: hovered ? 'var(--dsw-alias-interactive-bg-hover, transparent)' : 'transparent',
+            cursor: 'pointer',
+            color: 'var(--dsw-alias-label-primary, inherit)',
+            fontFamily: 'inherit',
+            fontSize: 13,
+            fontWeight: 'normal',
+            lineHeight: '20px',
+            textAlign: 'left',
+            appearance: 'none',
+            WebkitAppearance: 'none',
+          },
+          onMouseEnter: () => setHovered(true),
+          onMouseLeave: () => setHovered(false),
           onClick: () => {
             setMenuOpen(false)
             setPairingDialog({ sessionId, displayTitle })
