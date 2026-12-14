@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useEffect, useState } = React
+    const { useEffect, useRef, useState } = React
 
     const emptyPair = () => ({
       name: '',
@@ -46,7 +46,7 @@ window.__ModuleLoader__.load({
     const labelStyle = {
       display: 'block',
       fontSize: 12,
-      color: 'var(--dsw-text-secondary, #667085)',
+      color: 'var(--dsw-alias-label-secondary, #667085)',
       marginBottom: 4,
     }
     const inputStyle = {
@@ -54,23 +54,23 @@ window.__ModuleLoader__.load({
       boxSizing: 'border-box',
       padding: '6px 8px',
       borderRadius: 6,
-      border: '1px solid var(--dsw-border-default, #d0d5dd)',
-      background: 'var(--dsw-bg-input, transparent)',
-      color: 'var(--dsw-text-primary, inherit)',
+      border: '1px solid var(--dsw-alias-border-l1, #d0d5dd)',
+      background: 'var(--dsw-alias-bg-layer-1, transparent)',
+      color: 'var(--dsw-alias-label-primary, inherit)',
       font: 'inherit',
       fontSize: 13,
     }
     const cardStyle = {
-      border: '1px solid var(--dsw-border-default, #d0d5dd)',
+      border: '1px solid var(--dsw-alias-border-l1, #d0d5dd)',
       borderRadius: 10,
       padding: 12,
     }
     const buttonStyle = {
       padding: '5px 10px',
       borderRadius: 6,
-      border: '1px solid var(--dsw-border-default, #d0d5dd)',
+      border: '1px solid var(--dsw-alias-border-l1, #d0d5dd)',
       background: 'transparent',
-      color: 'var(--dsw-text-primary, inherit)',
+      color: 'var(--dsw-alias-label-primary, inherit)',
       font: 'inherit',
       fontSize: 13,
       cursor: 'pointer',
@@ -115,6 +115,170 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
+    /** A token-styled listbox: native <select> popups cannot follow a skin. */
+    function RelaySelect({ value, options, onChange, ariaLabel, disabled = false }) {
+      const [open, setOpen] = useState(false)
+      const [hovered, setHovered] = useState(-1)
+      const rootRef = useRef(null)
+      const buttonRef = useRef(null)
+      const optionRefs = useRef([])
+      const selectedIndex = options.findIndex((option) => option.value === value)
+      const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
+
+      useEffect(() => {
+        if (!open) return undefined
+        const onPointerDown = (event) => {
+          if (rootRef.current !== null && !rootRef.current.contains(event.target)) setOpen(false)
+        }
+        document.addEventListener('mousedown', onPointerDown)
+        return () => document.removeEventListener('mousedown', onPointerDown)
+      }, [open])
+
+      useEffect(() => {
+        if (!open) return
+        const target = optionRefs.current[selectedIndex >= 0 ? selectedIndex : 0]
+        if (target !== undefined) target.focus()
+      }, [open, selectedIndex])
+
+      const choose = (option) => {
+        if (option.disabled === true) return
+        onChange(option.value)
+        setOpen(false)
+        if (buttonRef.current !== null) buttonRef.current.focus()
+      }
+
+      return h(
+        'div',
+        { ref: rootRef, style: { position: 'relative', width: '100%' } },
+        h(
+          'button',
+          {
+            ref: buttonRef,
+            type: 'button',
+            disabled,
+            'aria-haspopup': 'listbox',
+            'aria-expanded': open,
+            'aria-label': ariaLabel,
+            onClick: () => setOpen((current) => !current),
+            onKeyDown: (event) => {
+              if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                setOpen(true)
+              }
+            },
+            style: {
+              ...inputStyle,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              cursor: disabled ? 'not-allowed' : 'pointer',
+              opacity: disabled ? 0.5 : 1,
+              background: 'var(--dsw-alias-bg-layer-1, transparent)',
+              textAlign: 'left',
+            },
+          },
+          h(
+            'span',
+            {
+              style: {
+                flex: 1,
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                color:
+                  selected === undefined
+                    ? 'var(--dsw-alias-label-secondary, #667085)'
+                    : 'var(--dsw-alias-label-primary, inherit)',
+              },
+            },
+            selected === undefined ? '' : selected.label,
+          ),
+          h('span', { 'aria-hidden': true, style: { color: 'var(--dsw-alias-label-secondary, #667085)' } }, '▾'),
+        ),
+        open
+          ? h(
+              'div',
+              {
+                role: 'listbox',
+                'aria-label': ariaLabel,
+                style: {
+                  position: 'absolute',
+                  top: 'calc(100% + 4px)',
+                  left: 0,
+                  right: 0,
+                  zIndex: 20,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  padding: 4,
+                  border: '1px solid var(--dsw-alias-border-l1, #e4e7ec)',
+                  borderRadius: 'var(--dsw-radius-md, 8px)',
+                  background: 'var(--dsw-alias-bg-overlay, #fff)',
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.16)',
+                },
+              },
+              ...options.map((option, index) =>
+                h(
+                  'button',
+                  {
+                    key: option.value || `empty-${index}`,
+                    ref: (element) => {
+                      optionRefs.current[index] = element
+                    },
+                    type: 'button',
+                    role: 'option',
+                    'aria-selected': option.value === value,
+                    disabled: option.disabled === true,
+                    onMouseEnter: () => setHovered(index),
+                    onMouseLeave: () => setHovered(-1),
+                    onClick: () => choose(option),
+                    onKeyDown: (event) => {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault()
+                        optionRefs.current[(index + 1) % options.length]?.focus()
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault()
+                        optionRefs.current[(index - 1 + options.length) % options.length]?.focus()
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        setOpen(false)
+                        buttonRef.current?.focus()
+                      } else if (event.key === 'Tab') {
+                        setOpen(false)
+                      }
+                    },
+                    style: {
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      width: '100%',
+                      border: 'none',
+                      borderRadius: 'var(--dsw-radius-sm, 6px)',
+                      padding: '6px 8px',
+                      background:
+                        option.value === value || hovered === index
+                          ? 'var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06))'
+                          : 'transparent',
+                      color: 'var(--dsw-alias-label-primary, inherit)',
+                      fontFamily: 'inherit',
+                      fontSize: 13,
+                      lineHeight: '20px',
+                      textAlign: 'left',
+                      cursor: option.disabled === true ? 'not-allowed' : 'pointer',
+                      opacity: option.disabled === true ? 0.45 : 1,
+                    },
+                  },
+                  h('span', { 'aria-hidden': true, style: { width: 14, flex: 'none' } }, option.value === value ? '✓' : ''),
+                  h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, option.label),
+                ),
+              ),
+            )
+          : null,
+      )
+    }
+
     function PairsPage({ view, form, useSessions, useWorkspaces }) {
       const snapshot = form?.state
       const [draft, setDraft] = useState(() => snapshotDraft(snapshot))
@@ -135,7 +299,7 @@ window.__ModuleLoader__.load({
       if (form === undefined || snapshot === undefined) {
         return h(
           'div',
-          { style: { padding: 12, fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+          { style: { padding: 12, fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
           '没有可用的配置表单（plugins.row.config 页面应由插件管理器传入 form）。',
         )
       }
@@ -228,24 +392,20 @@ window.__ModuleLoader__.load({
         const options = anchorWorkspace
           ? sessionOptions.filter((session) => anchorWorkspace.sessionIds.includes(session.sessionId))
           : sessionOptions
-        return h(
-          'select',
-          {
-            style: { ...inputStyle, marginTop: 4, color: 'var(--dsw-text-secondary, #667085)' },
-            value: '',
-            onChange: (event) => {
-              if (event.target.value.length > 0) editPair(index, field, event.target.value)
-            },
+        return h(RelaySelect, {
+          value: '',
+          ariaLabel: field === 'developerSessionId' ? '开发会话' : '评审会话',
+          onChange: (value) => {
+            if (value.length > 0) editPair(index, field, value)
           },
-          h('option', { value: '' }, '从会话列表选择…'),
-          ...options.map((session) =>
-            h(
-              'option',
-              { key: session.sessionId, value: session.sessionId },
-              `${session.sessionId} · ${session.cwd ?? '(无 cwd)'} · ${session.running ? '运行中' : '空闲'}`,
-            ),
-          ),
-        )
+          options: [
+            { value: '', label: '从会话列表选择…' },
+            ...options.map((session) => ({
+              value: session.sessionId,
+              label: `${session.sessionId} · ${session.cwd ?? '(无 cwd)'} · ${session.running ? '运行中' : '空闲'}`,
+            })),
+          ],
+        })
       }
 
       return h(
@@ -253,7 +413,7 @@ window.__ModuleLoader__.load({
         { style: { display: 'grid', gap: 12, maxWidth: 900 } },
         h(
           'div',
-          { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+          { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
           '每一对把两个独立会话配成“开发 ↔ 评审”。在目标会话里调用 ',
           h('code', null, 'session_whoami'),
           ' 可以读到它的会话 ID；也可以从下面的会话列表选择。保存后立即生效。',
@@ -261,7 +421,7 @@ window.__ModuleLoader__.load({
         draft.pairs.length === 0
           ? h(
               'div',
-              { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+              { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
               '还没有配对。点“添加一对”开始。',
             )
           : null,
@@ -434,8 +594,8 @@ window.__ModuleLoader__.load({
               type: 'button',
               style: {
                 ...buttonStyle,
-                borderColor: 'var(--dsw-accent-default, #2563eb)',
-                color: 'var(--dsw-accent-default, #2563eb)',
+                borderColor: 'var(--dsw-alias-brand-primary, #2563eb)',
+                color: 'var(--dsw-alias-brand-primary, #2563eb)',
                 opacity: writable && !saving ? 1 : 0.5,
                 cursor: writable && !saving ? 'pointer' : 'not-allowed',
               },
@@ -450,10 +610,10 @@ window.__ModuleLoader__.load({
             '还原',
           ),
           dirty
-            ? h('span', { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } }, '有未保存的修改')
+            ? h('span', { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } }, '有未保存的修改')
             : null,
           status.length > 0
-            ? h('span', { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } }, status)
+            ? h('span', { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } }, status)
             : null,
         ),
       )
@@ -506,9 +666,9 @@ window.__ModuleLoader__.load({
             height: 24,
             padding: '0 8px',
             borderRadius: 999,
-            border: '1px solid var(--dsw-border-default, #d0d5dd)',
+            border: '1px solid var(--dsw-alias-border-l1, #d0d5dd)',
             fontSize: 12,
-            color: 'var(--dsw-text-secondary, #667085)',
+            color: 'var(--dsw-alias-label-secondary, #667085)',
             cursor: 'pointer',
             userSelect: 'none',
           },
@@ -573,7 +733,7 @@ window.__ModuleLoader__.load({
       if (form === undefined) {
         return h(
           'div',
-          { style: { padding: 12, fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+          { style: { padding: 12, fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
           '正在加载会话中继配置…',
         )
       }
@@ -827,11 +987,12 @@ window.__ModuleLoader__.load({
         maxWidth: '92vw',
         maxHeight: '85vh',
         overflow: 'auto',
-        borderRadius: 12,
+        border: '1px solid var(--dsw-alias-border-l1, #d0d5dd)',
+        borderRadius: 'var(--dsw-radius-lg, 12px)',
         padding: 16,
-        background: 'var(--dsw-bg-panel, #fff)',
-        color: 'var(--dsw-text-primary, #111)',
-        boxShadow: '0 10px 30px rgba(0, 0, 0, 0.25)',
+        background: 'var(--dsw-alias-bg-layer-1, #fff)',
+        color: 'var(--dsw-alias-label-primary, #111)',
+        boxShadow: 'var(--dsw-elevation-prominent, 0 10px 30px rgba(0, 0, 0, 0.25))',
         display: 'grid',
         gap: 12,
       }
@@ -845,7 +1006,7 @@ window.__ModuleLoader__.load({
           h('strong', { style: { fontSize: 16 } }, '会话中继'),
           h(
             'div',
-            { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+            { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
             dialog.displayTitle || dialog.sessionId,
           ),
           workspace === undefined
@@ -865,7 +1026,7 @@ window.__ModuleLoader__.load({
                 mine.length === 0
                   ? h(
                       'div',
-                      { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } },
+                      { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
                       '这个会话还没有配对。',
                     )
                   : h(
@@ -885,7 +1046,7 @@ window.__ModuleLoader__.load({
                               alignItems: 'center',
                               justifyContent: 'space-between',
                               gap: 8,
-                              border: '1px solid var(--dsw-border-default, #d0d5dd)',
+                              border: '1px solid var(--dsw-alias-border-l1, #d0d5dd)',
                               borderRadius: 8,
                               padding: '6px 8px',
                               fontSize: 13,
@@ -912,42 +1073,27 @@ window.__ModuleLoader__.load({
                   'div',
                   { style: { display: 'grid', gap: 6, marginTop: 4 } },
                   h('strong', { style: { fontSize: 13 } }, '添加一对'),
-                  h(
-                    'select',
-                    {
-                      value: candidate,
-                      onChange: (event) => setCandidate(event.target.value),
-                      style: {
-                        width: '100%',
-                        padding: '6px 8px',
-                        borderRadius: 6,
-                        fontSize: 13,
-                      },
-                    },
-                    h('option', { value: '' }, '选择同工作区的另一个会话…'),
-                    ...candidates.map((id) =>
-                      h(
-                        'option',
-                        { key: id, value: id },
-                        `${id} · ${sessionsById[id]?.cwd ?? '(无 cwd)'} · ${sessionsById[id]?.running ? '运行中' : '空闲'}`,
-                      ),
-                    ),
-                  ),
-                  h(
-                    'select',
-                    {
-                      value: role,
-                      onChange: (event) => setRole(event.target.value),
-                      style: {
-                        width: '100%',
-                        padding: '6px 8px',
-                        borderRadius: 6,
-                        fontSize: 13,
-                      },
-                    },
-                    h('option', { value: 'developer' }, '本会话是开发，对方是评审'),
-                    h('option', { value: 'reviewer' }, '本会话是评审，对方是开发'),
-                  ),
+                  h(RelaySelect, {
+                    value: candidate,
+                    ariaLabel: '同工作区的对端会话',
+                    onChange: setCandidate,
+                    options: [
+                      { value: '', label: '选择同工作区的另一个会话…' },
+                      ...candidates.map((id) => ({
+                        value: id,
+                        label: `${id} · ${sessionsById[id]?.cwd ?? '(无 cwd)'} · ${sessionsById[id]?.running ? '运行中' : '空闲'}`,
+                      })),
+                    ],
+                  }),
+                  h(RelaySelect, {
+                    value: role,
+                    ariaLabel: '本会话在配对中的角色',
+                    onChange: setRole,
+                    options: [
+                      { value: 'developer', label: '本会话是开发，对方是评审' },
+                      { value: 'reviewer', label: '本会话是评审，对方是开发' },
+                    ],
+                  }),
                   h(
                     'button',
                     {
@@ -960,7 +1106,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
           message.length > 0
-            ? h('div', { style: { fontSize: 13, color: 'var(--dsw-text-secondary, #667085)' } }, message)
+            ? h('div', { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } }, message)
             : null,
           h(
             'div',
