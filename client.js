@@ -1071,15 +1071,27 @@ window.__ModuleLoader__.load({
                 { style: { display: 'grid', gap: 10 } },
                 h(
                   'div',
-                  { style: { fontSize: 13 } },
-                  `当前工作区：${workspace.title}（只允许在本工作区内配对）`,
+                  {
+                    style: {
+                      display: 'flex',
+                      alignItems: 'baseline',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      fontSize: 13,
+                    },
+                  },
+                  h('span', null, `当前工作区：${workspace.title}（只允许在本工作区内配对）`),
+                  mine.length === 0
+                    ? h(
+                        'span',
+                        { style: { color: 'var(--dsw-alias-label-secondary, #667085)' } },
+                        '这个会话还没有配对。',
+                      )
+                    : null,
                 ),
                 mine.length === 0
-                  ? h(
-                      'div',
-                      { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #667085)' } },
-                      '这个会话还没有配对。',
-                    )
+                  ? null
                   : h(
                       'div',
                       { style: { display: 'grid', gap: 6 } },
