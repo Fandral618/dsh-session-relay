@@ -4,7 +4,7 @@ import { ConfigPairDirectory } from '../lib/adapters/config-pair-directory.js'
 import { MemoryDeliveryJournal } from '../lib/adapters/memory-delivery-journal.js'
 import { MemoryThreadLedger } from '../lib/adapters/memory-thread-ledger.js'
 import { SlidingWindowBudget } from '../lib/core/budgets.js'
-import { RelayError } from '../lib/core/errors.js'
+import { RelayDeliveryUnknownError, RelayError } from '../lib/core/errors.js'
 import type {
   DeliveryRequest,
   RelayTransport,
@@ -60,6 +60,7 @@ class FakeReminders implements ReminderScheduler {
 function setup(
   limits: Partial<Limits> = {},
   workspace: WorkspacePolicy = { sameWorkspace: () => true },
+  pairs = rawPairs,
 ) {
   const state: Limits = {
     budgetEnabled: true,
@@ -78,7 +79,7 @@ function setup(
     wakes: new SlidingWindowBudget(() => state.maxAutoWakePerHour, 60_000, { now: () => 1_000 }),
   }
   const service = new RelayService({
-    pairs: new ConfigPairDirectory(() => rawPairs),
+    pairs: new ConfigPairDirectory(() => pairs),
     transport,
     budgets,
     journal: new MemoryDeliveryJournal(),
@@ -358,3 +359,178 @@ for (const kind of ['verdict', 'reply'] as const) {
     assert.equal(thread.reminderTaskId, undefined)
   })
 }
+
+test('a reply follows its thread, not another pair of the same reviewer', async () => {
+  const pairs = [
+    {
+      name: 'Pair-A',
+      project: 'demo',
+      developerSessionId: 'dev-a',
+      reviewerSessionId: 'rev-a',
+      enabled: true,
+    },
+    {
+      name: 'Pair-B',
+      project: 'demo',
+      developerSessionId: 'dev-b',
+      reviewerSessionId: 'rev-a',
+      enabled: true,
+    },
+  ]
+  const { service, transport, threads } = setup({}, { sameWorkspace: () => true }, pairs)
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  const threadId = request.threadId!
+
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'rev-a',
+      text: 'PASS',
+      kind: 'verdict',
+      verdict: 'PASS',
+      threadId,
+      pairHint: 'Pair-B',
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_THREAD_PAIR_MISMATCH',
+  )
+  assert.equal(transport.calls.length, 1)
+
+  const verdict = await service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId,
+    signal,
+  })
+  assert.equal(verdict.targetSessionId, 'dev-a')
+  assert.equal(verdict.direction, 'developer')
+  assert.equal(verdict.pair, 'Pair-A')
+  assert.equal(transport.calls.at(-1)?.peerId, 'dev-a')
+  assert.equal(transport.calls.at(-1)?.verdict, 'PASS')
+  assert.equal(threads.get(threadId)?.status, 'closed')
+})
+
+test('concurrent verdicts on one thread deliver only the first', async () => {
+  const { service, transport, threads } = setup()
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  const threadId = request.threadId!
+  const pass = service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId,
+    signal,
+  })
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'rev-a',
+      text: 'FAIL',
+      kind: 'verdict',
+      verdict: 'FAIL',
+      threadId,
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_THREAD_BUSY',
+  )
+  await pass
+  assert.equal(threads.get(threadId)?.status, 'closed')
+  assert.equal(threads.get(threadId)?.verdict, 'PASS')
+  assert.equal(transport.calls.filter((call) => call.kind === 'verdict').length, 1)
+})
+
+test('concurrent sends with the same idempotency key call the transport once', async () => {
+  const { service, transport } = setup()
+  const input = {
+    callerSessionId: 'dev-a',
+    text: '同一条',
+    idempotencyKey: 'same-call-key',
+    signal,
+  }
+  const [first, second] = await Promise.all([service.send(input), service.send(input)])
+  assert.equal(transport.calls.length, 1)
+  assert.equal(first.messageId, second.messageId)
+})
+
+test('a reply arriving before the request delivery receipt returns still finds its thread', async () => {
+  const { service, transport, threads } = setup()
+  const original = transport.deliver.bind(transport)
+  let replied = false
+  transport.deliver = async (request) => {
+    const receipt = await original(request)
+    if (!replied && request.kind === 'request' && request.threadId !== undefined) {
+      replied = true
+      await service.send({
+        callerSessionId: 'rev-a',
+        text: '收到',
+        kind: 'reply',
+        threadId: request.threadId,
+        signal,
+      })
+    }
+    return receipt
+  }
+
+  const result = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  const thread = threads.get(result.threadId!)!
+  assert.equal(thread.status, 'open')
+  assert.equal(thread.replyMessageIds.length, 1)
+  assert.equal(transport.calls.filter((call) => call.kind === 'reply').length, 1)
+})
+
+test('a possibly-enqueued delivery is reported uncertain and is not resent by the same key', async () => {
+  const { service, transport, threads } = setup()
+  let attempts = 0
+  const original = transport.deliver.bind(transport)
+  transport.deliver = async (request) => {
+    attempts += 1
+    if (attempts === 1) {
+      throw new RelayDeliveryUnknownError(
+        'SESSION_RELAY_DELIVERY_UNKNOWN',
+        'flush failed after enqueue',
+        'message-uncertain',
+      )
+    }
+    return original(request)
+  }
+  const input = {
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request' as const,
+    idempotencyKey: 'ambiguous-1',
+    signal,
+  }
+  const first = await service.send(input)
+  assert.equal(first.delivered, 'uncertain')
+  assert.equal(first.messageId, 'message-uncertain')
+  assert.equal(threads.get(first.threadId!)?.status, 'uncertain')
+  const again = await service.send(input)
+  assert.equal(again.delivered, 'uncertain')
+  assert.equal(attempts, 1)
+})
+
+test('a definitively failed request removes its opening thread', async () => {
+  const { service, transport, threads } = setup()
+  transport.failNext = true
+  await assert.rejects(
+    service.send({ callerSessionId: 'dev-a', text: '请评审', kind: 'request', signal }),
+    /boom/,
+  )
+  assert.equal(threads.listForRequester('dev-a').length, 0)
+})

@@ -4,6 +4,7 @@ import type { ThreadRecord, Verdict } from '../core/types.js';
 export declare class MemoryThreadLedger implements ThreadLedger {
     private readonly threads;
     create(thread: ThreadRecord): void;
+    remove(threadId: string): void;
     get(threadId: string): ThreadRecord | undefined;
     findByMessage(messageId: string): ThreadRecord | undefined;
     listForRequester(sessionId: string): ThreadRecord[];

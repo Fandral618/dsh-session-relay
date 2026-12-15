@@ -47,3 +47,19 @@ test('relayBlocks carries the sender and pair in the header', () => {
   })
   assert.match(text, /\[session-relay\/auto hop=1\][\s\S]*\n\nb/)
 })
+
+test('relayBlocks carries a structured verdict in the envelope', () => {
+  const blocks = relayBlocks({
+    delivery: 'auto',
+    callerRole: 'reviewer',
+    callerSessionId: 'session-rev',
+    pairName: 'Trade',
+    hop: 1,
+    kind: 'verdict',
+    verdict: 'FAIL',
+    threadId: 'thread-1',
+    note: 'n',
+    body: '结论见下',
+  })
+  assert.match(blocks[0]?.text ?? '', /kind=verdict verdict=FAIL thread=thread-1/)
+})

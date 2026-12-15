@@ -1,5 +1,5 @@
 /** Pure text builders for relayed messages (no DSH imports, unit-testable). */
-import type { Delivery, MessageKind, Role } from './types.js';
+import type { Delivery, MessageKind, Role, Verdict } from './types.js';
 export interface RelayTextBlock {
     type: 'text';
     text: string;
@@ -14,6 +14,7 @@ export interface RelayBlocksInput {
     pairName: string;
     hop: number;
     kind?: MessageKind;
+    verdict?: Verdict;
     threadId?: string;
     replyTo?: string;
     note: string;

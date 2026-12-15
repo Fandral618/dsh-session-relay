@@ -53,11 +53,12 @@ export interface ThreadRecord {
   id: string
   pair: string
   requesterSessionId: string
+  requesterRole: Role
   peerId: string
   requestMessageId: string
   requestPreview: string
   createdAt: number
-  status: 'open' | 'closed'
+  status: 'opening' | 'open' | 'closing' | 'closed' | 'uncertain' | 'failed'
   verdict?: Verdict
   replyMessageIds: string[]
   reminderTaskId?: string

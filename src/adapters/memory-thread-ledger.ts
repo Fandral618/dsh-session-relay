@@ -9,6 +9,10 @@ export class MemoryThreadLedger implements ThreadLedger {
     this.threads.set(thread.id, thread)
   }
 
+  remove(threadId: string): void {
+    this.threads.delete(threadId)
+  }
+
   get(threadId: string): ThreadRecord | undefined {
     return this.threads.get(threadId)
   }

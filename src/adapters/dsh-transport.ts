@@ -1,6 +1,6 @@
 /** Adapter: RelayTransport backed by the DSH Session controller, Agent, and Schedule services. */
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { RelayError } from '../core/errors.js'
+import { RelayDeliveryUnknownError, RelayError } from '../core/errors.js'
 import { deliveryNote, relayBlocks, relayText } from '../core/message-format.js'
 import type { DeliveryRequest, RelayTransport } from '../core/ports.js'
 import type { DeliveryReceipt } from '../core/types.js'
@@ -51,6 +51,7 @@ export class DshRelayTransport implements RelayTransport {
       delivery,
       hop,
       kind,
+      verdict,
       threadId,
       replyTo,
       signal,
@@ -66,6 +67,7 @@ export class DshRelayTransport implements RelayTransport {
         pairName,
         hop,
         kind,
+        verdict,
         threadId,
         replyTo,
         note,
@@ -115,6 +117,7 @@ export class DshRelayTransport implements RelayTransport {
           pairName,
           hop,
           kind,
+          verdict,
           threadId,
           replyTo,
           note,
@@ -123,8 +126,17 @@ export class DshRelayTransport implements RelayTransport {
         callerSessionId,
       )
       agent.send(message, 'next-turn', false)
-      await this.ctx.sessions.flush(agent.session)
       const messageId = (message as { id: string }).id
+      try {
+        await this.ctx.sessions.flush(agent.session)
+      } catch (error) {
+        throw new RelayDeliveryUnknownError(
+          'SESSION_RELAY_DELIVERY_UNKNOWN',
+          `消息 ${messageId} 已交给会话 ${peerId} 的收件箱，但持久化确认失败；可能已入队，不要盲重发，请用 messageId 核对。`,
+          messageId,
+          { cause: error },
+        )
+      }
       return {
         outcome: 'queued',
         messageId,
@@ -144,6 +156,7 @@ export class DshRelayTransport implements RelayTransport {
         pairName,
         hop,
         kind,
+        verdict,
         threadId,
         replyTo,
         note,
@@ -153,8 +166,17 @@ export class DshRelayTransport implements RelayTransport {
     )
     if (running) agent.steer(message)
     else agent.followup(message)
-    await this.ctx.sessions.flush(agent.session)
     const messageId = (message as { id: string }).id
+    try {
+      await this.ctx.sessions.flush(agent.session)
+    } catch (error) {
+      throw new RelayDeliveryUnknownError(
+        'SESSION_RELAY_DELIVERY_UNKNOWN',
+        `消息 ${messageId} 已交给会话 ${peerId} 的收件箱，但持久化确认失败；可能已入队，不要盲重发，请用 messageId 核对。`,
+        messageId,
+        { cause: error },
+      )
+    }
     return {
       outcome: running ? 'steered' : wasLive ? 'woken' : 'woken-cold',
       messageId,

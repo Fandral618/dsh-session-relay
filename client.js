@@ -346,6 +346,7 @@ window.__ModuleLoader__.load({
       const snapshot = form?.state
       const [draft, setDraft] = useState(() => snapshotDraft(snapshot))
       const [dirty, setDirty] = useState(false)
+      const [baseRevision, setBaseRevision] = useState(snapshot?.revision)
       const [status, setStatus] = useState('')
       const [saving, setSaving] = useState(false)
       const sessionsById = useSessions((state) => state.byId)
@@ -354,6 +355,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (dirty) return
         setDraft(snapshotDraft(snapshot))
+        setBaseRevision(snapshot?.revision)
       }, [snapshot?.value, snapshot?.revision, dirty])
 
       if (view === 'summary') {
@@ -398,10 +400,15 @@ window.__ModuleLoader__.load({
       }
       const reset = () => {
         setDraft(snapshotDraft(snapshot))
+        setBaseRevision(snapshot?.revision)
         setDirty(false)
         setStatus('')
       }
       const save = async () => {
+        if (snapshot.revision !== baseRevision) {
+          setStatus('配置已被其他处更新，请先点“重置”载入最新内容后再保存。')
+          return
+        }
         const cleaned = draft.pairs.map((pair) => ({
           ...pair,
           name: pair.name.trim(),
@@ -964,7 +971,7 @@ window.__ModuleLoader__.load({
           pair.developerSessionId === dialog.sessionId || pair.reviewerSessionId === dialog.sessionId,
       )
 
-      const commitPairs = async (nextPairs) => {
+      const commitPairs = async (update) => {
         if (configRow?.ns === undefined) {
           setMessage('配置尚未加载，请稍后重试')
           return false
@@ -973,6 +980,10 @@ window.__ModuleLoader__.load({
         try {
           const form = ctx.configForms.get(configRow.ns)
           const snapshot = form.getSnapshot()
+          // Use one snapshot for both the base list and its revision. Using a
+          // render-time list with a fresh revision would silently erase edits
+          // made elsewhere.
+          const nextPairs = update(normalizePairs(snapshot.value?.pairs))
           const ok = await form.mutate(
             [{ op: 'set', path: ['pairs'], value: nextPairs }],
             snapshot.revision,
@@ -984,7 +995,7 @@ window.__ModuleLoader__.load({
           setMessage('已保存')
           return true
         } catch (error) {
-          setMessage(`保存失败：${String(error?.message ?? error)}`)
+          setMessage(String(error?.message ?? error))
           return false
         } finally {
           setBusy(false)
@@ -998,40 +1009,39 @@ window.__ModuleLoader__.load({
         }
         const developerSessionId = role === 'developer' ? dialog.sessionId : candidate
         const reviewerSessionId = role === 'developer' ? candidate : dialog.sessionId
-        const duplicate = pairs.find(
-          (pair) =>
-            (pair.developerSessionId === developerSessionId &&
-              pair.reviewerSessionId === reviewerSessionId) ||
-            (pair.developerSessionId === reviewerSessionId &&
-              pair.reviewerSessionId === developerSessionId),
-        )
-        if (duplicate !== undefined) {
-          setMessage('这两个会话已经配过对了，可在上方解除后重设。')
-          return
-        }
-        const nextPairs = [
-          ...pairs,
-          {
+        const newPair = {
             name: `${workspace?.title ?? '工作区'} · ${candidate.slice(-8)}`,
             project: workspace?.title ?? '',
             developerSessionId,
             reviewerSessionId,
             enabled: true,
-          },
-        ]
-        const ok = await commitPairs(nextPairs)
+          }
+        const ok = await commitPairs((currentPairs) => {
+          const duplicate = currentPairs.find(
+            (pair) =>
+              (pair.developerSessionId === developerSessionId &&
+                pair.reviewerSessionId === reviewerSessionId) ||
+              (pair.developerSessionId === reviewerSessionId &&
+                pair.reviewerSessionId === developerSessionId),
+          )
+          if (duplicate !== undefined) {
+            throw new Error('这两个会话已经配过对了，可在上方解除后重设。')
+          }
+          return [...currentPairs, newPair]
+        })
         if (ok) setMessage('已添加配对，关闭后生效。')
       }
 
       const removePair = async (pair) => {
-        const nextPairs = pairs.filter(
-          (item) =>
-            !(
-              item.developerSessionId === pair.developerSessionId &&
-              item.reviewerSessionId === pair.reviewerSessionId
-            ),
+        const ok = await commitPairs((currentPairs) =>
+          currentPairs.filter(
+            (item) =>
+              !(
+                item.developerSessionId === pair.developerSessionId &&
+                item.reviewerSessionId === pair.reviewerSessionId
+              ),
+          ),
         )
-        const ok = await commitPairs(nextPairs)
         if (ok) setMessage('已解除配对。')
       }
 

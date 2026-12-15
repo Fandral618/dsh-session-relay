@@ -1,5 +1,5 @@
 /** Pure text builders for relayed messages (no DSH imports, unit-testable). */
-import type { Delivery, MessageKind, Role } from './types.js'
+import type { Delivery, MessageKind, Role, Verdict } from './types.js'
 
 export interface RelayTextBlock {
   type: 'text'
@@ -27,6 +27,7 @@ export interface RelayBlocksInput {
   pairName: string
   hop: number
   kind?: MessageKind
+  verdict?: Verdict
   threadId?: string
   replyTo?: string
   note: string
@@ -40,10 +41,11 @@ export interface RelayBlocksInput {
  */
 export function relayBlocks(input: RelayBlocksInput): RelayTextBlock[] {
   const kind = input.kind === undefined ? '' : ` kind=${input.kind}`
+  const verdict = input.verdict === undefined ? '' : ` verdict=${input.verdict}`
   const thread = input.threadId === undefined ? '' : ` thread=${input.threadId}`
   const replyTo = input.replyTo === undefined ? '' : ` replyTo=${input.replyTo}`
   const header =
-    `[session-relay/${input.delivery} hop=${input.hop}${kind}${thread}${replyTo}] 来自${roleLabel(input.callerRole)}会话 ${input.callerSessionId}` +
+    `[session-relay/${input.delivery} hop=${input.hop}${kind}${verdict}${thread}${replyTo}] 来自${roleLabel(input.callerRole)}会话 ${input.callerSessionId}` +
     `（pair: ${input.pairName}）的自动投递。不是人类输入；${input.note}`
   return [
     { type: 'text', text: header },

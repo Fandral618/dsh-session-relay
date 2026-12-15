@@ -35,9 +35,11 @@ export interface SessionSendInput {
 export declare function chooseDelivery(delivery: Delivery | undefined, wake: boolean | undefined, autoWake: boolean): Delivery;
 export declare class RelayService {
     private readonly deps;
+    private readonly inFlight;
     constructor(deps: RelayServiceOptions);
     private now;
     send(input: SessionSendInput): Promise<SessionSendResult>;
+    private sendOnce;
     /** Open request threads this session sent that have no reply yet. */
     pending(callerSessionId: string): ThreadRecord[];
 }

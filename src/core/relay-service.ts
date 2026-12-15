@@ -1,6 +1,6 @@
 /** RelayService: the use-case layer. It owns validation, routing, budgets, threads, and idempotency. */
 import { randomUUID } from 'node:crypto'
-import { RelayError } from './errors.js'
+import { RelayDeliveryUnknownError, RelayError } from './errors.js'
 import { roleLabel } from './message-format.js'
 import type {
   BudgetStore,
@@ -75,6 +75,7 @@ function inferKind(input: SessionSendInput, threads: ThreadLedger): MessageKind 
 
 export class RelayService {
   private readonly deps: RelayServiceOptions
+  private readonly inFlight = new Map<string, Promise<SessionSendResult>>()
 
   constructor(deps: RelayServiceOptions) {
     this.deps = deps
@@ -85,26 +86,23 @@ export class RelayService {
   }
 
   async send(input: SessionSendInput): Promise<SessionSendResult> {
+    if (input.idempotencyKey === undefined) return this.sendOnce(input)
+    const key = `session-send:${input.idempotencyKey}`
+    const prior = this.deps.journal.recall(key)
+    if (prior !== undefined) return prior
+    const running = this.inFlight.get(key)
+    if (running !== undefined) return running
+    const pending = this.sendOnce(input)
+    this.inFlight.set(key, pending)
+    try {
+      return await pending
+    } finally {
+      if (this.inFlight.get(key) === pending) this.inFlight.delete(key)
+    }
+  }
+
+  private async sendOnce(input: SessionSendInput): Promise<SessionSendResult> {
     const { pairs, transport, budgets, journal, limits, threads, reminders } = this.deps
-    const route = pairs.resolve(input.callerSessionId, input.pairHint)
-
-    if (
-      this.deps.workspace !== undefined &&
-      !this.deps.workspace.sameWorkspace(input.callerSessionId, route.peerId)
-    ) {
-      throw new RelayError(
-        'SESSION_RELAY_CROSS_WORKSPACE',
-        '会话中继只允许同一工作区内的会话配对；这两个会话不在同一个 Workspace。',
-      )
-    }
-
-    if (input.to !== undefined && input.to !== route.peerRole) {
-      throw new RelayError(
-        'SESSION_RELAY_DIRECTION_MISMATCH',
-        `方向不匹配：本对 "${route.pair.name}" 里你是${roleLabel(route.callerRole)}，` +
-          `对端是${roleLabel(route.peerRole)}；请省略 to。`,
-      )
-    }
 
     const bodyText = input.text.trim()
     if (bodyText.length === 0) {
@@ -151,15 +149,40 @@ export class RelayService {
     let thread: ThreadRecord | undefined
     let threadId = input.threadId
     const replyTo = input.replyTo
-    if (kind === 'request') {
-      if (replyTo !== undefined) {
-        throw new RelayError('SESSION_RELAY_INVALID_MESSAGE', 'request 不能带 replyTo；它开启一个新 thread')
+    let callerRole: Role
+    let peerRole: Role
+    let peerId: string
+    let pairName: string
+    let openingThread: ThreadRecord | undefined
+
+    if (kind === 'request' || kind === 'note') {
+      const route = pairs.resolve(input.callerSessionId, input.pairHint)
+      callerRole = route.callerRole
+      peerRole = route.peerRole
+      peerId = route.peerId
+      pairName = route.pair.name
+      if (kind === 'request') {
+        if (replyTo !== undefined) {
+          throw new RelayError('SESSION_RELAY_INVALID_MESSAGE', 'request 不能带 replyTo；它开启一个新 thread')
+        }
+        threadId = input.threadId ?? `relay-${randomUUID()}`
+        if (threads.get(threadId) !== undefined) {
+          throw new RelayError('SESSION_RELAY_THREAD_EXISTS', `thread ${threadId} 已存在，请换一个 threadId`)
+        }
+        openingThread = {
+          id: threadId,
+          pair: pairName,
+          requesterSessionId: input.callerSessionId,
+          requesterRole: callerRole,
+          peerId,
+          requestMessageId: '',
+          requestPreview: bodyText.slice(0, 200),
+          createdAt: this.now(),
+          status: 'opening',
+          replyMessageIds: [],
+        }
       }
-      threadId = input.threadId ?? `relay-${randomUUID()}`
-      if (threads.get(threadId) !== undefined) {
-        throw new RelayError('SESSION_RELAY_THREAD_EXISTS', `thread ${threadId} 已存在，请换一个 threadId`)
-      }
-    } else if (kind === 'reply' || kind === 'verdict') {
+    } else {
       if (threadId !== undefined) thread = threads.get(threadId)
       if (thread === undefined && replyTo !== undefined) thread = threads.findByMessage(replyTo)
       if (thread === undefined) {
@@ -180,17 +203,56 @@ export class RelayService {
       if (thread.status === 'closed') {
         throw new RelayError('SESSION_RELAY_THREAD_CLOSED', `thread ${thread.id} 已结束；请新开一个 request。`)
       }
+      // 'opening' is the request that created this thread still awaiting its
+      // transport receipt: a fast recipient may already be replying to it.
+      if (thread.status !== 'open' && thread.status !== 'opening') {
+        throw new RelayError(
+          'SESSION_RELAY_THREAD_BUSY',
+          `thread ${thread.id} 正在处理另一个回复或结论（状态：${thread.status}），请稍后再试。`,
+        )
+      }
       if (replyTo !== undefined && replyTo !== thread.requestMessageId && !thread.replyMessageIds.includes(replyTo)) {
         throw new RelayError('SESSION_RELAY_THREAD_NOT_FOUND', 'replyTo 不属于这个 thread。')
+      }
+      callerRole = thread.requesterRole === 'developer' ? 'reviewer' : 'developer'
+      peerRole = thread.requesterRole
+      peerId = thread.requesterSessionId
+      pairName = thread.pair
+      // pairHint may only confirm the thread's own pair; it cannot reroute a reply.
+      if (input.pairHint !== undefined) {
+        const hinted = pairs.resolve(input.callerSessionId, input.pairHint)
+        if (hinted.peerId !== peerId || hinted.callerRole !== callerRole) {
+          throw new RelayError(
+            'SESSION_RELAY_THREAD_PAIR_MISMATCH',
+            `pair 参数指向的不是这个 thread 的配对；thread ${thread.id} 固定回到 ${peerId}。`,
+          )
+        }
       }
       threadId = thread.id
     }
 
+    if (
+      this.deps.workspace !== undefined &&
+      !this.deps.workspace.sameWorkspace(input.callerSessionId, peerId)
+    ) {
+      if (thread !== undefined && thread.status === 'closing') thread.status = 'open'
+      throw new RelayError(
+        'SESSION_RELAY_CROSS_WORKSPACE',
+        '会话中继只允许同一工作区内的会话配对；这两个会话不在同一个 Workspace。',
+      )
+    }
+
+    if (input.to !== undefined && input.to !== peerRole) {
+      if (thread !== undefined && thread.status === 'closing') thread.status = 'open'
+      throw new RelayError(
+        'SESSION_RELAY_DIRECTION_MISMATCH',
+        `方向不匹配：本对 "${pairName}" 里你是${roleLabel(callerRole)}，` +
+          `对端是${roleLabel(peerRole)}；请省略 to。`,
+      )
+    }
+
     const idempotencyKey =
       input.idempotencyKey === undefined ? undefined : `session-send:${input.idempotencyKey}`
-    const prior =
-      idempotencyKey === undefined ? undefined : journal.recall(idempotencyKey)
-    if (prior !== undefined) return prior
 
     if (current.budgetEnabled) {
       if (!budgets.messages.canTake(input.callerSessionId)) {
@@ -199,7 +261,7 @@ export class RelayService {
           `已触发 session_send 频率限制（${current.maxPerHour} 条/小时）`,
         )
       }
-      if (delivery !== 'queue' && !budgets.wakes.canTake(route.pair.name)) {
+      if (delivery !== 'queue' && !budgets.wakes.canTake(pairName)) {
         throw new RelayError(
           'SESSION_RELAY_WAKE_BUDGET_EXHAUSTED',
           `自动唤醒预算已用完（${current.maxAutoWakePerHour} 条/小时）；改用 delivery=queue 追加，或等窗口重置`,
@@ -207,53 +269,79 @@ export class RelayService {
       }
     }
 
-    const receipt = await transport.deliver({
-      delivery,
-      callerSessionId: input.callerSessionId,
-      callerRole: route.callerRole,
-      peerRole: route.peerRole,
-      pairName: route.pair.name,
-      peerId: route.peerId,
-      text: bodyText,
-      hop,
-      kind,
-      threadId,
-      replyTo,
-      signal: input.signal,
-    })
+    // Commit the claim only after all synchronous validation has passed, but
+    // before the first await: a fast recipient can reply before deliver() returns.
+    if (thread !== undefined && kind === 'verdict') thread.status = 'closing'
+    if (openingThread !== undefined) threads.create(openingThread)
+
+    let receipt: Awaited<ReturnType<RelayTransport['deliver']>>
+    try {
+      receipt = await transport.deliver({
+        delivery,
+        callerSessionId: input.callerSessionId,
+        callerRole,
+        peerRole,
+        pairName,
+        peerId,
+        text: bodyText,
+        hop,
+        kind,
+        verdict: kind === 'verdict' ? input.verdict : undefined,
+        threadId,
+        replyTo,
+        signal: input.signal,
+      })
+    } catch (error) {
+      if (error instanceof RelayDeliveryUnknownError) {
+        if (openingThread !== undefined && openingThread.status === 'opening') {
+          openingThread.status = 'uncertain'
+        }
+        if (thread !== undefined && thread.status === 'closing') thread.status = 'uncertain'
+        const uncertain: SessionSendResult = {
+          outcome: 'uncertain',
+          delivered: 'uncertain',
+          direction: peerRole,
+          pair: pairName,
+          targetSessionId: peerId,
+          callerSessionId: input.callerSessionId,
+          ref: error.messageId ?? 'unknown',
+          note: '投递结果不确定：消息可能已进入接收方收件箱。不要重发；请用 messageId 核对。',
+        }
+        if (error.messageId !== undefined) uncertain.messageId = error.messageId
+        if (threadId !== undefined) uncertain.threadId = threadId
+        if (idempotencyKey !== undefined) journal.remember(idempotencyKey, uncertain)
+        return uncertain
+      }
+      if (openingThread !== undefined && threadId !== undefined) threads.remove(threadId)
+      if (thread !== undefined && thread.status === 'closing') thread.status = 'open'
+      throw error
+    }
 
     const result: SessionSendResult = {
       ...receipt,
       delivered: receipt.outcome,
-      direction: route.peerRole,
-      pair: route.pair.name,
-      targetSessionId: route.peerId,
+      direction: peerRole,
+      pair: pairName,
+      targetSessionId: peerId,
       callerSessionId: input.callerSessionId,
     }
 
     const sentMessageId = receipt.messageId ?? receipt.ref
     if (kind === 'request' && threadId !== undefined) {
-      const record: ThreadRecord = {
-        id: threadId,
-        pair: route.pair.name,
-        requesterSessionId: input.callerSessionId,
-        peerId: route.peerId,
-        requestMessageId: sentMessageId,
-        requestPreview: bodyText.slice(0, 200),
-        createdAt: this.now(),
-        status: 'open',
-        replyMessageIds: [],
+      if (openingThread !== undefined) {
+        openingThread.requestMessageId = sentMessageId
+        // A reply may already have closed it (or a verdict setting it to closing).
+        if (openingThread.status === 'opening') openingThread.status = 'open'
       }
-      threads.create(record)
       result.threadId = threadId
       if (waitSeconds !== undefined && reminders !== undefined) {
         try {
           const taskId = await reminders.schedule({
             sessionId: input.callerSessionId,
             afterSeconds: waitSeconds,
-            title: `会话中继：等待 ${route.peerId} 回复（${route.pair.name}）`,
+            title: `会话中继：等待 ${peerId} 回复（${pairName}）`,
             prompt:
-              `[session-relay 提醒] 你发给 ${route.peerId} 的请求（threadId: ${threadId}）` +
+              `[session-relay 提醒] 你发给 ${peerId} 的请求（threadId: ${threadId}）` +
               `在 ${waitSeconds} 秒内没有收到回复。可以用 session_relay_pending 查看。`,
           })
           if (taskId !== undefined) {
@@ -293,7 +381,7 @@ export class RelayService {
     // Record only successful deliveries: a failed delivery does not consume quota.
     if (current.budgetEnabled) {
       budgets.messages.record(input.callerSessionId)
-      if (delivery !== 'queue') budgets.wakes.record(route.pair.name)
+      if (delivery !== 'queue') budgets.wakes.record(pairName)
     }
     if (idempotencyKey !== undefined) journal.remember(idempotencyKey, result)
 

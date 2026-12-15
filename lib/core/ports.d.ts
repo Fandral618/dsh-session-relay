@@ -17,6 +17,7 @@ export interface DeliveryRequest {
     text: string;
     hop: number;
     kind: MessageKind;
+    verdict?: Verdict;
     threadId?: string;
     replyTo?: string;
     signal: AbortSignal;
@@ -39,6 +40,7 @@ export interface DeliveryJournal {
 }
 export interface ThreadLedger {
     create(thread: ThreadRecord): void;
+    remove(threadId: string): void;
     get(threadId: string): ThreadRecord | undefined;
     findByMessage(messageId: string): ThreadRecord | undefined;
     listForRequester(sessionId: string): ThreadRecord[];
