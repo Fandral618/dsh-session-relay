@@ -86,7 +86,7 @@
 
 `session_relay_pending()` 返回未回复的请求。thread 状态目前在进程内存中，DSH 重启后清零。
 
-回执还没返回时，对方也能凭消息头里的 threadId 回复（此时 replyTo 尚不可用）。请求投递为 `delivered=uncertain` 时，原评审用有效 reply/verdict 可解除这个不确定状态；判决投递不确定时则不能盲重发。解除配对会立即断开，该配对下尚未完成的旧 thread 也不再接受回复。
+回执还没返回时，对方也能凭消息头里的 threadId 回复（此时 replyTo 尚不可用）。请求投递为 `delivered=uncertain` 时，原评审用有效 reply/verdict 可解除这个不确定状态；判决投递不确定时则不能盲重发。解除配对会立即断开，该配对下尚未完成的旧 thread 也不再接受回复；即使之后把同样两个会话重新配回来，旧 thread 也不会复活，需要发新的 request。
 
 ## 限制
 

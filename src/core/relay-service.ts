@@ -15,6 +15,7 @@ import type {
   Delivery,
   Limits,
   MessageKind,
+  Pair,
   Role,
   SessionSendResult,
   ThreadRecord,
@@ -71,6 +72,18 @@ function inferKind(input: SessionSendInput, threads: ThreadLedger): MessageKind 
   if (input.threadId !== undefined) return threads.get(input.threadId) === undefined ? 'request' : 'reply'
   if (input.awaitReplySeconds !== undefined) return 'request'
   return 'note'
+}
+
+function pairCoversThread(
+  pair: Pair,
+  requesterSessionId: string,
+  peerId: string,
+  pairInstanceId: string | undefined,
+): boolean {
+  const endpointsMatch =
+    (pair.developerSessionId === requesterSessionId && pair.reviewerSessionId === peerId) ||
+    (pair.developerSessionId === peerId && pair.reviewerSessionId === requesterSessionId)
+  return endpointsMatch && (pairInstanceId === undefined || pair.instanceId === pairInstanceId)
 }
 
 export class RelayService {
@@ -154,7 +167,6 @@ export class RelayService {
     let peerId: string
     let pairName: string
     let openingThread: ThreadRecord | undefined
-    let terminalClaimFrom: ThreadRecord['status'] | undefined
 
     if (kind === 'request' || kind === 'note') {
       const route = pairs.resolve(input.callerSessionId, input.pairHint)
@@ -173,6 +185,7 @@ export class RelayService {
         openingThread = {
           id: threadId,
           pair: pairName,
+          pairInstanceId: route.pair.instanceId,
           requesterSessionId: input.callerSessionId,
           requesterRole: callerRole,
           peerId,
@@ -203,12 +216,10 @@ export class RelayService {
       }
       const threadRequester = thread.requesterSessionId
       const threadPeer = thread.peerId
-      const threadRequesterRole = thread.requesterRole
-      const pairStillActive = pairs.matches(threadRequester).some((pair) =>
-        threadRequesterRole === 'developer'
-          ? pair.developerSessionId === threadRequester && pair.reviewerSessionId === threadPeer
-          : pair.developerSessionId === threadPeer && pair.reviewerSessionId === threadRequester,
-      )
+      const threadPairInstanceId = thread.pairInstanceId
+      const pairStillActive = pairs
+        .matches(threadRequester)
+        .some((pair) => pairCoversThread(pair, threadRequester, threadPeer, threadPairInstanceId))
       if (!pairStillActive) {
         throw new RelayError(
           'SESSION_RELAY_PAIR_REMOVED',
@@ -217,6 +228,12 @@ export class RelayService {
       }
       if (thread.status === 'closed') {
         throw new RelayError('SESSION_RELAY_THREAD_CLOSED', `thread ${thread.id} 已结束；请新开一个 request。`)
+      }
+      if (thread.verdictPending === true) {
+        throw new RelayError(
+          'SESSION_RELAY_THREAD_BUSY',
+          `thread ${thread.id} 正在提交结论，请稍后再试。`,
+        )
       }
       // 'opening' is the request that created this thread still awaiting its
       // transport receipt: a fast recipient may already be replying to it.
@@ -258,7 +275,6 @@ export class RelayService {
       this.deps.workspace !== undefined &&
       !this.deps.workspace.sameWorkspace(input.callerSessionId, peerId)
     ) {
-      if (thread !== undefined && thread.status === 'closing') thread.status = 'open'
       throw new RelayError(
         'SESSION_RELAY_CROSS_WORKSPACE',
         '会话中继只允许同一工作区内的会话配对；这两个会话不在同一个 Workspace。',
@@ -266,7 +282,6 @@ export class RelayService {
     }
 
     if (input.to !== undefined && input.to !== peerRole) {
-      if (thread !== undefined && thread.status === 'closing') thread.status = 'open'
       throw new RelayError(
         'SESSION_RELAY_DIRECTION_MISMATCH',
         `方向不匹配：本对 "${pairName}" 里你是${roleLabel(callerRole)}，` +
@@ -294,10 +309,7 @@ export class RelayService {
 
     // Commit the claim only after all synchronous validation has passed, but
     // before the first await: a fast recipient can reply before deliver() returns.
-    if (thread !== undefined && kind === 'verdict') {
-      terminalClaimFrom = thread.status
-      thread.status = 'closing'
-    }
+    if (thread !== undefined && kind === 'verdict') thread.verdictPending = true
     if (openingThread !== undefined) threads.create(openingThread)
 
     let receipt: Awaited<ReturnType<RelayTransport['deliver']>>
@@ -324,7 +336,8 @@ export class RelayService {
           openingThread.deliveryUncertainty = 'request'
           if (error.messageId !== undefined) openingThread.requestMessageId = error.messageId
         }
-        if (thread !== undefined && thread.status === 'closing') {
+        if (thread !== undefined && kind === 'verdict' && thread.verdictPending === true) {
+          thread.verdictPending = false
           thread.status = 'uncertain'
           thread.deliveryUncertainty = 'verdict'
         }
@@ -344,9 +357,7 @@ export class RelayService {
         return uncertain
       }
       if (openingThread !== undefined && threadId !== undefined) threads.remove(threadId)
-      if (thread !== undefined && thread.status === 'closing') {
-        thread.status = terminalClaimFrom ?? 'open'
-      }
+      if (thread !== undefined && kind === 'verdict') thread.verdictPending = false
       throw error
     }
 
@@ -363,7 +374,7 @@ export class RelayService {
     if (kind === 'request' && threadId !== undefined) {
       if (openingThread !== undefined) {
         openingThread.requestMessageId = sentMessageId
-        // A reply may already have closed it (or a verdict setting it to closing).
+        // A reply may already have closed it; a verdict may still be in flight.
         if (openingThread.status === 'opening') openingThread.status = 'open'
       }
       result.threadId = threadId
@@ -400,6 +411,7 @@ export class RelayService {
       threads.addReply(thread.id, sentMessageId)
       if (kind === 'verdict' && input.verdict !== undefined) {
         threads.close(thread.id, input.verdict)
+        thread.verdictPending = false
         delete thread.deliveryUncertainty
       } else if (
         kind === 'reply' &&
@@ -436,12 +448,8 @@ export class RelayService {
     return this.deps.threads
       .listForRequester(callerSessionId)
       .filter((thread) => {
-        const stillPaired = activePairs.some(
-          (pair) =>
-            (pair.developerSessionId === thread.requesterSessionId &&
-              pair.reviewerSessionId === thread.peerId) ||
-            (pair.developerSessionId === thread.peerId &&
-              pair.reviewerSessionId === thread.requesterSessionId),
+        const stillPaired = activePairs.some((pair) =>
+          pairCoversThread(pair, thread.requesterSessionId, thread.peerId, thread.pairInstanceId),
         )
         const open =
           thread.status === 'open' ||

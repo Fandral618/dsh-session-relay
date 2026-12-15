@@ -716,3 +716,119 @@ test('removing a pair also disconnects its old thread', async () => {
   assert.equal(service.pending('dev-a').length, 0)
   assert.equal(transport.calls.filter((call) => call.kind === 'verdict').length, 0)
 })
+
+test('a failed verdict after the request receipt succeeds keeps the request pending and reminder', async () => {
+  const { service, transport, threads, reminders } = setup()
+  let resolveRequest: ((receipt: DeliveryReceipt) => void) | undefined
+  let rejectVerdict: ((error: Error) => void) | undefined
+  transport.deliver = (request) =>
+    new Promise<DeliveryReceipt>((resolve, reject) => {
+      if (request.kind === 'request') resolveRequest = resolve
+      else if (request.kind === 'verdict') rejectVerdict = reject
+    })
+
+  const requestPromise = service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    awaitReplySeconds: 600,
+    signal,
+  })
+  const thread = threads.listForRequester('dev-a')[0]!
+  const passPromise = service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId: thread.id,
+    signal,
+  })
+
+  resolveRequest!({ outcome: 'steered', messageId: 'request-msg', ref: 'request-msg', note: 'ok' })
+  await requestPromise
+  assert.equal(thread.status, 'open')
+  assert.equal(reminders.scheduled.length, 1)
+
+  rejectVerdict!(new Error('verdict delivery definitely failed'))
+  await assert.rejects(passPromise, /definitely failed/)
+  assert.equal(thread.status, 'open')
+  assert.equal(thread.verdictPending, false)
+  assert.equal(thread.replyMessageIds.length, 0)
+  assert.equal(service.pending('dev-a').length, 1)
+  assert.equal(reminders.cancelled.length, 0)
+  assert.equal(thread.reminderTaskId, 'reminder-1')
+})
+
+test('a failed verdict before the request receipt succeeds still leaves the request pending', async () => {
+  const { service, transport, threads, reminders } = setup()
+  let resolveRequest: ((receipt: DeliveryReceipt) => void) | undefined
+  let rejectVerdict: ((error: Error) => void) | undefined
+  transport.deliver = (request) =>
+    new Promise<DeliveryReceipt>((resolve, reject) => {
+      if (request.kind === 'request') resolveRequest = resolve
+      else if (request.kind === 'verdict') rejectVerdict = reject
+    })
+
+  const requestPromise = service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    awaitReplySeconds: 600,
+    signal,
+  })
+  const thread = threads.listForRequester('dev-a')[0]!
+  const passPromise = service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId: thread.id,
+    signal,
+  })
+
+  rejectVerdict!(new Error('verdict delivery definitely failed'))
+  await assert.rejects(passPromise, /definitely failed/)
+  resolveRequest!({ outcome: 'steered', messageId: 'request-msg', ref: 'request-msg', note: 'ok' })
+  await requestPromise
+
+  assert.equal(thread.status, 'open')
+  assert.equal(thread.verdictPending, false)
+  assert.equal(service.pending('dev-a').length, 1)
+  assert.equal(reminders.scheduled.length, 1)
+  assert.equal(reminders.cancelled.length, 0)
+})
+
+test('removing and re-adding the same two sessions does not revive the old thread', async () => {
+  const first = {
+    name: 'Pair-A',
+    project: 'demo',
+    developerSessionId: 'dev-a',
+    reviewerSessionId: 'rev-a',
+    enabled: true,
+  }
+  const pairs = [first]
+  const { service, transport, threads } = setup({}, { sameWorkspace: () => true }, pairs)
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  pairs.splice(0, 1)
+  assert.equal(service.pending('dev-a').length, 0)
+  pairs.push({ ...first })
+  assert.equal(service.pending('dev-a').length, 0)
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'rev-a',
+      text: 'PASS',
+      kind: 'verdict',
+      verdict: 'PASS',
+      threadId: request.threadId,
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_PAIR_REMOVED',
+  )
+  assert.equal(threads.get(request.threadId!)?.status, 'open')
+  assert.equal(transport.calls.filter((call) => call.kind === 'verdict').length, 0)
+})

@@ -13,6 +13,8 @@ export interface Pair {
   developerSessionId: string
   reviewerSessionId: string
   enabled: boolean
+  /** Identity of this pairing instance in the current ConfigPairDirectory. */
+  instanceId?: string
 }
 
 export interface Route {
@@ -52,13 +54,17 @@ export interface SessionSendResult extends DeliveryReceipt {
 export interface ThreadRecord {
   id: string
   pair: string
+  /** Pair instance captured when the request was created (distinguishes remove+re-add). */
+  pairInstanceId?: string
   requesterSessionId: string
   requesterRole: Role
   peerId: string
   requestMessageId: string
   requestPreview: string
   createdAt: number
-  status: 'opening' | 'open' | 'closing' | 'closed' | 'uncertain' | 'failed'
+  status: 'opening' | 'open' | 'closed' | 'uncertain' | 'failed'
+  /** True only while one verdict is awaiting its transport result. */
+  verdictPending?: boolean
   /** Which delivery outcome is still unknown; a request can be proven by a valid reply. */
   deliveryUncertainty?: 'request' | 'verdict'
   verdict?: Verdict
