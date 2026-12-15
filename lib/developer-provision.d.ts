@@ -2,6 +2,8 @@ import type { RelayContext } from './dsh-context.js';
 export interface CreateDeveloperOptions {
     name?: string;
     task?: string;
+    /** A developer Session created by an earlier call whose pairing write failed. */
+    developerSessionId?: string;
     signal: AbortSignal;
 }
 export interface CreatedDeveloper {
@@ -10,6 +12,7 @@ export interface CreatedDeveloper {
     title: string;
     pairName: string;
     promptSent: boolean;
+    paired: boolean;
     note?: string;
 }
 /**

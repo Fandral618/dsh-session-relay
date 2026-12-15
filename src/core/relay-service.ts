@@ -78,12 +78,12 @@ function pairCoversThread(
   pair: Pair,
   requesterSessionId: string,
   peerId: string,
-  pairInstanceId: string | undefined,
+  pairId: string | undefined,
 ): boolean {
   const endpointsMatch =
     (pair.developerSessionId === requesterSessionId && pair.reviewerSessionId === peerId) ||
     (pair.developerSessionId === peerId && pair.reviewerSessionId === requesterSessionId)
-  return endpointsMatch && (pairInstanceId === undefined || pair.instanceId === pairInstanceId)
+  return endpointsMatch && (pairId === undefined || pair.pairId === pairId)
 }
 
 export class RelayService {
@@ -185,7 +185,7 @@ export class RelayService {
         openingThread = {
           id: threadId,
           pair: pairName,
-          pairInstanceId: route.pair.instanceId,
+          pairId: route.pair.pairId,
           requesterSessionId: input.callerSessionId,
           requesterRole: callerRole,
           peerId,
@@ -216,10 +216,10 @@ export class RelayService {
       }
       const threadRequester = thread.requesterSessionId
       const threadPeer = thread.peerId
-      const threadPairInstanceId = thread.pairInstanceId
+      const threadPairId = thread.pairId
       const pairStillActive = pairs
         .matches(threadRequester)
-        .some((pair) => pairCoversThread(pair, threadRequester, threadPeer, threadPairInstanceId))
+        .some((pair) => pairCoversThread(pair, threadRequester, threadPeer, threadPairId))
       if (!pairStillActive) {
         throw new RelayError(
           'SESSION_RELAY_PAIR_REMOVED',
@@ -449,7 +449,7 @@ export class RelayService {
       .listForRequester(callerSessionId)
       .filter((thread) => {
         const stillPaired = activePairs.some((pair) =>
-          pairCoversThread(pair, thread.requesterSessionId, thread.peerId, thread.pairInstanceId),
+          pairCoversThread(pair, thread.requesterSessionId, thread.peerId, thread.pairId),
         )
         const open =
           thread.status === 'open' ||

@@ -13,7 +13,14 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useEffect, useRef, useState } = React
 
+    const newPairId = () => {
+      const c = globalThis.crypto
+      if (c !== undefined && typeof c.randomUUID === 'function') return `pair-${c.randomUUID()}`
+      return `pair-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    }
+
     const emptyPair = () => ({
+      pairId: newPairId(),
       name: '',
       project: '',
       developerSessionId: '',
@@ -23,12 +30,16 @@ window.__ModuleLoader__.load({
 
     const normalizePairs = (value) =>
       (Array.isArray(value) ? value : []).map((pair) => ({
+        pairId: typeof pair?.pairId === 'string' ? pair.pairId : '',
         name: typeof pair?.name === 'string' ? pair.name : '',
         project: typeof pair?.project === 'string' ? pair.project : '',
         developerSessionId: typeof pair?.developerSessionId === 'string' ? pair.developerSessionId : '',
         reviewerSessionId: typeof pair?.reviewerSessionId === 'string' ? pair.reviewerSessionId : '',
         enabled: pair?.enabled !== false,
       }))
+
+    const assignMissingPairIds = (pairs) =>
+      pairs.map((pair) => (pair.pairId.length > 0 ? pair : { ...pair, pairId: newPairId() }))
 
     const snapshotDraft = (snapshot) => {
       const value = snapshot?.value ?? {}
@@ -411,6 +422,7 @@ window.__ModuleLoader__.load({
         }
         const cleaned = draft.pairs.map((pair) => ({
           ...pair,
+          pairId: pair.pairId || newPairId(),
           name: pair.name.trim(),
           project: pair.project.trim(),
           developerSessionId: pair.developerSessionId.trim(),
@@ -983,7 +995,7 @@ window.__ModuleLoader__.load({
           // Use one snapshot for both the base list and its revision. Using a
           // render-time list with a fresh revision would silently erase edits
           // made elsewhere.
-          const nextPairs = update(normalizePairs(snapshot.value?.pairs))
+          const nextPairs = update(assignMissingPairIds(normalizePairs(snapshot.value?.pairs)))
           const ok = await form.mutate(
             [{ op: 'set', path: ['pairs'], value: nextPairs }],
             snapshot.revision,
@@ -1010,6 +1022,7 @@ window.__ModuleLoader__.load({
         const developerSessionId = role === 'developer' ? dialog.sessionId : candidate
         const reviewerSessionId = role === 'developer' ? candidate : dialog.sessionId
         const newPair = {
+            pairId: newPairId(),
             name: `${workspace?.title ?? '工作区'} · ${candidate.slice(-8)}`,
             project: workspace?.title ?? '',
             developerSessionId,
@@ -1034,12 +1047,11 @@ window.__ModuleLoader__.load({
 
       const removePair = async (pair) => {
         const ok = await commitPairs((currentPairs) =>
-          currentPairs.filter(
-            (item) =>
-              !(
-                item.developerSessionId === pair.developerSessionId &&
-                item.reviewerSessionId === pair.reviewerSessionId
-              ),
+          currentPairs.filter((item) =>
+            pair.pairId ? item.pairId !== pair.pairId : !(
+              item.developerSessionId === pair.developerSessionId &&
+              item.reviewerSessionId === pair.reviewerSessionId
+            ),
           ),
         )
         if (ok) setMessage('已解除配对；该配对的旧 thread 也不再接受回复。')

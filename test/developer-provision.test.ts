@@ -77,17 +77,17 @@ test('createDeveloperSession creates a same-workspace developer and appends one 
   assert.equal(result.developerSessionId, 'session-new-1234')
   assert.equal(result.reviewerSessionId, 'reviewer-session')
   assert.equal(result.promptSent, true)
+  assert.equal(result.paired, true)
   assert.equal(recorded.promptCalls, 1)
   assert.match(String((recorded.prompt?.content as { text: string }[])[0]?.text), /请检查这个提交/)
   const pairs = recorded.config?.pairs as Record<string, unknown>[]
   assert.equal(pairs.length, 2)
-  assert.deepEqual(pairs[1], {
-    name: 'Review Bot',
-    project: 'Demo',
-    developerSessionId: 'session-new-1234',
-    reviewerSessionId: 'reviewer-session',
-    enabled: true,
-  })
+  assert.equal(pairs[1]?.name, 'Review Bot')
+  assert.equal(pairs[1]?.project, 'Demo')
+  assert.equal(pairs[1]?.developerSessionId, 'session-new-1234')
+  assert.equal(pairs[1]?.reviewerSessionId, 'reviewer-session')
+  assert.equal(pairs[1]?.enabled, true)
+  assert.equal(typeof pairs[1]?.pairId, 'string')
 })
 
 test('createDeveloperSession does not prompt when no task is supplied', async () => {
@@ -96,6 +96,47 @@ test('createDeveloperSession does not prompt when no task is supplied', async ()
     signal: new AbortController().signal,
   })
   assert.equal(result.promptSent, false)
+  assert.equal(result.paired, true)
   assert.equal(recorded.promptCalls, 0)
   assert.match(result.title, /^开发 · /)
+})
+
+test('createDeveloperSession returns the new session when the pair write fails and retries by id', async () => {
+  const { ctx, recorded } = makeContext()
+  const originalEdit = ctx.configEditor!.edit
+  let failOnce = true
+  ctx.configEditor!.edit = async (entry, change) => {
+    if (failOnce) {
+      failOnce = false
+      throw new Error('config write rejected')
+    }
+    return originalEdit(entry, change)
+  }
+
+  const first = await createDeveloperSession(ctx, 'reviewer-session', {
+    name: 'Orphan Dev',
+    task: '请检查这个提交',
+    signal: new AbortController().signal,
+  })
+  assert.equal(first.paired, false)
+  assert.equal(first.developerSessionId, 'session-new-1234')
+  assert.equal(first.promptSent, false)
+  assert.match(first.note ?? '', /developerSessionId="session-new-1234"/)
+  assert.equal(recorded.promptCalls, 0)
+
+  recorded.create = undefined
+  recorded.rename = undefined
+  const retry = await createDeveloperSession(ctx, 'reviewer-session', {
+    developerSessionId: first.developerSessionId,
+    name: 'Orphan Dev',
+    task: '请检查这个提交',
+    signal: new AbortController().signal,
+  })
+  assert.equal(retry.paired, true)
+  assert.equal(retry.developerSessionId, first.developerSessionId)
+  assert.equal(recorded.create, undefined)
+  assert.equal(recorded.promptCalls, 1)
+  const pairs = recorded.config?.pairs as Record<string, unknown>[]
+  assert.equal(pairs.length, 2)
+  assert.equal(pairs[1]?.developerSessionId, 'session-new-1234')
 })

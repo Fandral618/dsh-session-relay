@@ -800,6 +800,7 @@ test('a failed verdict before the request receipt succeeds still leaves the requ
 
 test('removing and re-adding the same two sessions does not revive the old thread', async () => {
   const first = {
+    pairId: 'pair-a-1',
     name: 'Pair-A',
     project: 'demo',
     developerSessionId: 'dev-a',
@@ -815,7 +816,7 @@ test('removing and re-adding the same two sessions does not revive the old threa
     signal,
   })
   pairs.splice(0, 1)
-  pairs.push({ ...first })
+  pairs.push({ ...first, pairId: 'pair-a-2' })
   assert.equal(service.pending('dev-a').length, 0)
   await assert.rejects(
     service.send({
@@ -830,4 +831,46 @@ test('removing and re-adding the same two sessions does not revive the old threa
   )
   assert.equal(threads.get(request.threadId!)?.status, 'open')
   assert.equal(transport.calls.filter((call) => call.kind === 'verdict').length, 0)
+})
+
+test('deleting another pair does not invalidate an unchanged pair after a JSON reload', async () => {
+  const pairA = {
+    pairId: 'pair-a-stable',
+    name: 'Pair-A',
+    project: 'demo',
+    developerSessionId: 'dev-a',
+    reviewerSessionId: 'rev-a',
+    enabled: true,
+  }
+  const pairB = {
+    pairId: 'pair-b-stable',
+    name: 'Pair-B',
+    project: 'demo',
+    developerSessionId: 'dev-b',
+    reviewerSessionId: 'rev-b',
+    enabled: true,
+  }
+  const pairs = [pairA, pairB]
+  const { service, transport, threads } = setup({}, { sameWorkspace: () => true }, pairs)
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+
+  // Simulate the popup deleting only B and the config being JSON-cloned.
+  const afterSave = JSON.parse(JSON.stringify(pairs.slice(0, 1))) as typeof pairs
+  pairs.splice(0, pairs.length, ...afterSave)
+  assert.equal(service.pending('dev-a').length, 1)
+  await service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId: request.threadId,
+    signal,
+  })
+  assert.equal(threads.get(request.threadId!)?.status, 'closed')
+  assert.equal(transport.calls.filter((call) => call.kind === 'verdict').length, 1)
 })

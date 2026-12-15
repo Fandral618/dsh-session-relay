@@ -201,6 +201,10 @@ export function createSessionRelayCreateDeveloperTool(
         type: 'string',
         description: '可选：给新开发会话的第一条任务说明。',
       },
+      developerSessionId: {
+        type: 'string',
+        description: '可选：上次已创建但未配对成功的开发会话 ID。传入时不再新建，只补写配对。',
+      },
     },
     output: {
       schema: {
@@ -212,16 +216,18 @@ export function createSessionRelayCreateDeveloperTool(
           title: { type: 'string', required: true },
           pairName: { type: 'string', required: true },
           promptSent: { type: 'boolean', required: true },
+          paired: { type: 'boolean', required: true },
           note: { type: 'string' },
         },
       },
       render: (_args: unknown, value: CreatedDeveloper) => [
         {
           type: 'text',
-          text:
-            `已创建开发会话 ${value.developerSessionId}（${value.title}），与评审会话 ${value.reviewerSessionId} 配对为「${value.pairName}」。` +
-            (value.promptSent ? ' 已发送初始任务。' : '') +
-            (value.note === undefined ? '' : ` ${value.note}`),
+          text: value.paired
+            ? `已创建开发会话 ${value.developerSessionId}（${value.title}），与评审会话 ${value.reviewerSessionId} 配对为「${value.pairName}」。` +
+              (value.promptSent ? ' 已发送初始任务。' : '') +
+              (value.note === undefined ? '' : ` ${value.note}`)
+            : `开发会话 ${value.developerSessionId} 已创建，但尚未配对。${value.note ?? ''}`,
         },
       ],
     },
@@ -233,6 +239,8 @@ export function createSessionRelayCreateDeveloperTool(
       const result = await createDeveloper(callerSessionId, {
         name: typeof args?.name === 'string' ? args.name : undefined,
         task: typeof args?.task === 'string' ? args.task : undefined,
+        developerSessionId:
+          typeof args?.developerSessionId === 'string' ? args.developerSessionId : undefined,
         signal: exec.signal as AbortSignal,
       })
       return {
@@ -241,6 +249,7 @@ export function createSessionRelayCreateDeveloperTool(
         title: result.title,
         pairName: result.pairName,
         promptSent: result.promptSent,
+        paired: result.paired,
         ...(result.note === undefined ? {} : { note: result.note }),
       }
     },

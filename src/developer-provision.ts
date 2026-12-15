@@ -5,6 +5,8 @@ import type { RelayContext } from './dsh-context.js'
 export interface CreateDeveloperOptions {
   name?: string
   task?: string
+  /** A developer Session created by an earlier call whose pairing write failed. */
+  developerSessionId?: string
   signal: AbortSignal
 }
 
@@ -14,6 +16,7 @@ export interface CreatedDeveloper {
   title: string
   pairName: string
   promptSent: boolean
+  paired: boolean
   note?: string
 }
 
@@ -36,27 +39,6 @@ export async function createDeveloperSession(
     throw new Error('当前 DSH Host 不提供 sessionController.create，无法新建普通会话。')
   }
 
-  const caller = ctx.agents.get(callerSessionId)
-  const created = await ctx.sessionController.create({
-    workspaceId: workspace.id,
-    cwd: caller?.session.header?.cwd ?? workspace.path,
-    agentPreset: caller?.session.header?.agentPreset,
-  })
-  const developerSessionId = created.sessionId
-
-  const requestedName = typeof options.name === 'string' ? options.name.trim() : ''
-  const title = requestedName.length > 0 ? requestedName : `开发 · ${developerSessionId.slice(-8)}`
-  const pairName = title
-  let note: string | undefined
-
-  if (ctx.sessionController.rename !== undefined) {
-    try {
-      await ctx.sessionController.rename({ sessionId: developerSessionId, title })
-    } catch (error) {
-      note = `开发会话已创建但标题未设置：${String((error as { message?: unknown })?.message ?? error)}`
-    }
-  }
-
   const editor = ctx.configEditor
   let entry = ctx.fiber?.entry
   if (entry === undefined) {
@@ -65,25 +47,78 @@ export async function createDeveloperSession(
   if (editor === undefined || entry === undefined) {
     throw new Error('当前 profile 不提供 configEditor，无法把新会话加入 session-relay 配对。')
   }
-  await editor.edit(entry, (current, inherited) => {
-    const currentPairs = Array.isArray(current.pairs) ? current.pairs : undefined
-    const inheritedPairs = Array.isArray(inherited.pairs) ? inherited.pairs : []
-    const basePairs = currentPairs ?? inheritedPairs
-    return {
-      ...inherited,
-      ...current,
-      pairs: [
-        ...basePairs,
-        {
-          name: pairName,
-          project: workspace.title ?? '',
-          developerSessionId,
-          reviewerSessionId: callerSessionId,
-          enabled: true,
-        },
-      ],
+
+  const suppliedDeveloperSessionId =
+    typeof options.developerSessionId === 'string' ? options.developerSessionId.trim() : ''
+  let developerSessionId: string
+  const requestedName = typeof options.name === 'string' ? options.name.trim() : ''
+  if (suppliedDeveloperSessionId.length > 0) {
+    developerSessionId = suppliedDeveloperSessionId
+  } else {
+    const caller = ctx.agents.get(callerSessionId)
+    const created = await ctx.sessionController.create({
+      workspaceId: workspace.id,
+      cwd: caller?.session.header?.cwd ?? workspace.path,
+      agentPreset: caller?.session.header?.agentPreset,
+    })
+    developerSessionId = created.sessionId
+  }
+
+  const title = requestedName.length > 0 ? requestedName : `开发 · ${developerSessionId.slice(-8)}`
+  const pairName = title
+  let note: string | undefined
+
+  if (suppliedDeveloperSessionId.length === 0 && ctx.sessionController.rename !== undefined) {
+    try {
+      await ctx.sessionController.rename({ sessionId: developerSessionId, title })
+    } catch (error) {
+      note = `开发会话已创建但标题未设置：${String((error as { message?: unknown })?.message ?? error)}`
     }
-  })
+  }
+
+  let paired = false
+  try {
+    await editor.edit(entry, (current, inherited) => {
+      const currentPairs = Array.isArray(current.pairs) ? current.pairs : undefined
+      const inheritedPairs = Array.isArray(inherited.pairs) ? inherited.pairs : []
+      const basePairs = currentPairs ?? inheritedPairs
+      const already = basePairs.some((candidate) => {
+        const pair = candidate as Record<string, unknown>
+        return (
+          pair.developerSessionId === developerSessionId &&
+          pair.reviewerSessionId === callerSessionId
+        )
+      })
+      if (already) return { ...inherited, ...current, pairs: basePairs }
+      return {
+        ...inherited,
+        ...current,
+        pairs: [
+          ...basePairs,
+          {
+            pairId: randomUUID(),
+            name: pairName,
+            project: workspace.title ?? '',
+            developerSessionId,
+            reviewerSessionId: callerSessionId,
+            enabled: true,
+          },
+        ],
+      }
+    })
+    paired = true
+  } catch (error) {
+    const message = String((error as { message?: unknown })?.message ?? error)
+    return {
+      reviewerSessionId: callerSessionId,
+      developerSessionId,
+      title,
+      pairName,
+      promptSent: false,
+      paired: false,
+      note: `已创建开发会话 ${developerSessionId}，但写入 session-relay 配对失败：${message}。请重试时传入 developerSessionId="${developerSessionId}" 补配对，不要再次新建会话。`,
+    }
+  }
 
   const task = typeof options.task === 'string' ? options.task.trim() : ''
   let promptSent = false
@@ -113,5 +148,5 @@ export async function createDeveloperSession(
     }
   }
 
-  return { reviewerSessionId: callerSessionId, developerSessionId, title, pairName, promptSent, ...(note === undefined ? {} : { note }) }
+  return { reviewerSessionId: callerSessionId, developerSessionId, title, pairName, promptSent, paired, ...(note === undefined ? {} : { note }) }
 }

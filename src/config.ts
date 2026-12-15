@@ -15,6 +15,7 @@ export const Config = z.object({
   pairs: z
     .array(
       z.object({
+        pairId: z.string().default(''),
         name: z.string().default(''),
         project: z.string().default(''),
         developerSessionId: z.string().required(),

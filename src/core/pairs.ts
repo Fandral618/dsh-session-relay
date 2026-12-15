@@ -24,6 +24,7 @@ export function normalizePairs(rawPairs: unknown): Pair[] {
       developerSessionId,
       reviewerSessionId,
       enabled: item.enabled !== false,
+      pairId: text(item.pairId) || undefined,
     })
   }
   return pairs

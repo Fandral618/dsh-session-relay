@@ -46,11 +46,14 @@
   config:
     pairs:
       - name: my-project
+        pairId: pair-… # 配对实例标识，由界面生成并保留；请勿手动改
         project: my-project
         developerSessionId: 'session-…'
         reviewerSessionId: 'session-…'
         enabled: true
 ```
+
+`pairId` 是持久化的配对实例标识：编辑或重载配置会保留它，删除该对后重建才会生成新的。旧配置没有 `pairId` 时，下一次通过界面保存会补上。
 
 ## 工具
 
@@ -59,7 +62,7 @@
 | `session_send({ text, pair?, delivery?, hop? })` | 发给当前会话在配对中的对端。`pair` 只在会话属于多对时需要；`hop` 在回复中继消息时填消息头 hop+1（首发不填）。 |
 | `session_whoami()` | 返回当前会话 ID 与工作目录。 |
 | `session_relay_pending()` | 列出当前会话发出、还没收到回复的 request thread。 |
-| `session_relay_create_developer({ name?, task? })` | 以当前会话为评审，在同一个 Workspace 新建普通开发会话并加入 session-relay 配对；可选 `task` 作为新开发会话的第一条任务。 |
+| `session_relay_create_developer({ name?, task?, developerSessionId? })` | 以当前会话为评审，在同一个 Workspace 新建普通开发会话并加入 session-relay 配对；可选 `task` 作为新开发会话的第一条任务。配对写入失败会返回 `paired=false` 和 `developerSessionId`，再传回该 ID 可只补配对、不新建。 |
 
 `to` 和 `wake` 只作为旧版调用兼容保留：`to` 可填对端角色，`wake: false/true` 等价于 `delivery=queue/auto`，新调用不需要它们。
 

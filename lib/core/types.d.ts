@@ -11,8 +11,8 @@ export interface Pair {
     developerSessionId: string;
     reviewerSessionId: string;
     enabled: boolean;
-    /** Identity of this pairing instance in the current ConfigPairDirectory. */
-    instanceId?: string;
+    /** Stable identity of this pairing instance, persisted beside the pair fields. */
+    pairId?: string;
 }
 export interface Route {
     pair: Pair;
@@ -48,7 +48,7 @@ export interface ThreadRecord {
     id: string;
     pair: string;
     /** Pair instance captured when the request was created (distinguishes remove+re-add). */
-    pairInstanceId?: string;
+    pairId?: string;
     requesterSessionId: string;
     requesterRole: Role;
     peerId: string;
