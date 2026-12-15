@@ -313,3 +313,48 @@ test('cross-workspace pairing is rejected by the host policy', async () => {
   )
   assert.equal(transport.calls.length, 0)
 })
+
+for (const kind of ['verdict', 'reply'] as const) {
+  test(`a ${kind} before the reminder task id returns cancels the late reminder`, async () => {
+    const { service, threads, reminders } = setup()
+    let release: ((taskId: string) => void) | undefined
+    let notifyScheduled: (() => void) | undefined
+    const scheduled = new Promise<void>((resolve) => {
+      notifyScheduled = resolve
+    })
+    reminders.schedule = () =>
+      new Promise<string>((resolve) => {
+        release = resolve
+        notifyScheduled?.()
+      })
+
+    const requestPromise = service.send({
+      callerSessionId: 'dev-a',
+      text: '请评审',
+      kind: 'request',
+      awaitReplySeconds: 600,
+      signal,
+    })
+    await scheduled
+    const thread = threads.listForRequester('dev-a')[0]
+    assert.ok(thread)
+
+    const answer = {
+      callerSessionId: 'rev-a',
+      text: kind === 'verdict' ? 'PASS' : '收到',
+      kind,
+      threadId: thread.id,
+      signal,
+      ...(kind === 'verdict' ? { verdict: 'PASS' as const } : {}),
+    }
+    await service.send(answer)
+    assert.equal(thread.status, kind === 'verdict' ? 'closed' : 'open')
+    assert.equal(thread.reminderTaskId, undefined)
+
+    release?.('late-reminder')
+    const result = await requestPromise
+    assert.equal(result.threadId, thread.id)
+    assert.deepEqual(reminders.cancelled, ['late-reminder'])
+    assert.equal(thread.reminderTaskId, undefined)
+  })
+}
