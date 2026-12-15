@@ -1082,8 +1082,9 @@ window.__ModuleLoader__.load({
                     style: {
                       display: 'flex',
                       alignItems: 'baseline',
-                      justifyContent: 'space-between',
-                      gap: 8,
+                      justifyContent: 'flex-start',
+                      columnGap: 12,
+                      rowGap: 2,
                       flexWrap: 'wrap',
                       fontSize: 13,
                     },
