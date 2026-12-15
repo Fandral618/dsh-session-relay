@@ -1042,7 +1042,7 @@ window.__ModuleLoader__.load({
               ),
           ),
         )
-        if (ok) setMessage('已解除配对。')
+        if (ok) setMessage('已解除配对；该配对的旧 thread 也不再接受回复。')
       }
 
       const overlayStyle = {

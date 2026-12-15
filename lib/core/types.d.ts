@@ -52,6 +52,8 @@ export interface ThreadRecord {
     requestPreview: string;
     createdAt: number;
     status: 'opening' | 'open' | 'closing' | 'closed' | 'uncertain' | 'failed';
+    /** Which delivery outcome is still unknown; a request can be proven by a valid reply. */
+    deliveryUncertainty?: 'request' | 'verdict';
     verdict?: Verdict;
     replyMessageIds: string[];
     reminderTaskId?: string;

@@ -534,3 +534,185 @@ test('a definitively failed request removes its opening thread', async () => {
   )
   assert.equal(threads.listForRequester('dev-a').length, 0)
 })
+
+test('a valid verdict can resolve a request-delivery uncertainty', async () => {
+  const { service, transport, threads } = setup()
+  let threw = false
+  const original = transport.deliver.bind(transport)
+  transport.deliver = async (request) => {
+    if (!threw && request.kind === 'request') {
+      threw = true
+      throw new RelayDeliveryUnknownError(
+        'SESSION_RELAY_DELIVERY_UNKNOWN',
+        'flush failed after enqueue',
+        'message-unknown',
+      )
+    }
+    return original(request)
+  }
+
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  assert.equal(request.delivered, 'uncertain')
+  const thread = threads.get(request.threadId!)!
+  assert.equal(thread.status, 'uncertain')
+  assert.equal(thread.deliveryUncertainty, 'request')
+  assert.equal(thread.requestMessageId, 'message-unknown')
+  assert.equal(service.pending('dev-a').length, 1)
+
+  const verdict = await service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId: request.threadId,
+    signal,
+  })
+  assert.equal(verdict.delivered, 'steered')
+  assert.equal(thread.status, 'closed')
+  assert.equal(thread.verdict, 'PASS')
+  assert.equal(thread.deliveryUncertainty, undefined)
+  assert.equal(service.pending('dev-a').length, 0)
+})
+
+test('an uncertain verdict stays blocked', async () => {
+  const { service, transport, threads } = setup()
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  transport.deliver = async () => {
+    throw new RelayDeliveryUnknownError(
+      'SESSION_RELAY_DELIVERY_UNKNOWN',
+      'flush failed after enqueue',
+      'message-unknown-verdict',
+    )
+  }
+  const first = await service.send({
+    callerSessionId: 'rev-a',
+    text: 'PASS',
+    kind: 'verdict',
+    verdict: 'PASS',
+    threadId: request.threadId,
+    signal,
+  })
+  assert.equal(first.delivered, 'uncertain')
+  assert.equal(threads.get(request.threadId!)?.deliveryUncertainty, 'verdict')
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'rev-a',
+      text: 'FAIL',
+      kind: 'verdict',
+      verdict: 'FAIL',
+      threadId: request.threadId,
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_THREAD_BUSY',
+  )
+})
+
+test('an early reply may carry threadId together with the request messageId', async () => {
+  const { service, transport } = setup()
+  const original = transport.deliver.bind(transport)
+  let replied = false
+  transport.deliver = async (request) => {
+    const receipt = await original(request)
+    if (!replied && request.kind === 'request' && request.threadId !== undefined) {
+      replied = true
+      await service.send({
+        callerSessionId: 'rev-a',
+        text: '收到',
+        kind: 'reply',
+        threadId: request.threadId,
+        replyTo: receipt.messageId,
+        signal,
+      })
+    }
+    return receipt
+  }
+  await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  assert.equal(replied, true)
+  assert.equal(transport.calls.filter((call) => call.kind === 'reply').length, 1)
+})
+
+test('a replyTo-only early reply is rejected until the request receipt exists', async () => {
+  const { service, transport } = setup()
+  const original = transport.deliver.bind(transport)
+  let checked = false
+  transport.deliver = async (request) => {
+    const receipt = await original(request)
+    if (!checked && request.kind === 'request') {
+      checked = true
+      await assert.rejects(
+        service.send({
+          callerSessionId: 'rev-a',
+          text: '收到',
+          kind: 'reply',
+          replyTo: receipt.messageId,
+          signal,
+        }),
+        (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_THREAD_NOT_FOUND',
+      )
+    }
+    return receipt
+  }
+  await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  assert.equal(checked, true)
+})
+
+test('removing a pair also disconnects its old thread', async () => {
+  const pairs = [
+    {
+      name: 'Pair-A',
+      project: 'demo',
+      developerSessionId: 'dev-a',
+      reviewerSessionId: 'rev-a',
+      enabled: true,
+    },
+    {
+      name: 'Pair-B',
+      project: 'demo',
+      developerSessionId: 'dev-b',
+      reviewerSessionId: 'rev-a',
+      enabled: true,
+    },
+  ]
+  const { service, transport, threads } = setup({}, { sameWorkspace: () => true }, pairs)
+  const request = await service.send({
+    callerSessionId: 'dev-a',
+    text: '请评审',
+    kind: 'request',
+    signal,
+  })
+  pairs.splice(0, 1)
+  await assert.rejects(
+    service.send({
+      callerSessionId: 'rev-a',
+      text: 'PASS',
+      kind: 'verdict',
+      verdict: 'PASS',
+      threadId: request.threadId,
+      signal,
+    }),
+    (error: unknown) => error instanceof RelayError && error.code === 'SESSION_RELAY_PAIR_REMOVED',
+  )
+  assert.equal(threads.get(request.threadId!)?.status, 'open')
+  assert.equal(service.pending('dev-a').length, 0)
+  assert.equal(transport.calls.filter((call) => call.kind === 'verdict').length, 0)
+})

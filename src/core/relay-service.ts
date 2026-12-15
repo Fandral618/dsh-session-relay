@@ -154,6 +154,7 @@ export class RelayService {
     let peerId: string
     let pairName: string
     let openingThread: ThreadRecord | undefined
+    let terminalClaimFrom: ThreadRecord['status'] | undefined
 
     if (kind === 'request' || kind === 'note') {
       const route = pairs.resolve(input.callerSessionId, input.pairHint)
@@ -188,7 +189,7 @@ export class RelayService {
       if (thread === undefined) {
         throw new RelayError(
           'SESSION_RELAY_THREAD_NOT_FOUND',
-          '找不到要回复的 thread；请传 threadId，或 replyTo=原请求的 messageId。',
+          '找不到要回复的 thread；请传 threadId（回执未返回时用消息头里的 threadId），或回执返回后传 replyTo=原请求的 messageId。',
         )
       }
       if (threadId !== undefined && thread.id !== threadId) {
@@ -200,18 +201,40 @@ export class RelayService {
           '只有收到请求的对端会话可以回复这个 thread。',
         )
       }
+      const threadRequester = thread.requesterSessionId
+      const threadPeer = thread.peerId
+      const threadRequesterRole = thread.requesterRole
+      const pairStillActive = pairs.matches(threadRequester).some((pair) =>
+        threadRequesterRole === 'developer'
+          ? pair.developerSessionId === threadRequester && pair.reviewerSessionId === threadPeer
+          : pair.developerSessionId === threadPeer && pair.reviewerSessionId === threadRequester,
+      )
+      if (!pairStillActive) {
+        throw new RelayError(
+          'SESSION_RELAY_PAIR_REMOVED',
+          `thread ${thread.id} 所属的配对已解除；旧 thread 不再接受回复，请重新配对并发起新请求。`,
+        )
+      }
       if (thread.status === 'closed') {
         throw new RelayError('SESSION_RELAY_THREAD_CLOSED', `thread ${thread.id} 已结束；请新开一个 request。`)
       }
       // 'opening' is the request that created this thread still awaiting its
       // transport receipt: a fast recipient may already be replying to it.
-      if (thread.status !== 'open' && thread.status !== 'opening') {
+      // A request whose delivery confirmation is uncertain can still be
+      // proven received by a valid reply from its intended peer.
+      const requestUncertain = thread.status === 'uncertain' && thread.deliveryUncertainty === 'request'
+      if (thread.status !== 'open' && thread.status !== 'opening' && !requestUncertain) {
         throw new RelayError(
           'SESSION_RELAY_THREAD_BUSY',
           `thread ${thread.id} 正在处理另一个回复或结论（状态：${thread.status}），请稍后再试。`,
         )
       }
-      if (replyTo !== undefined && replyTo !== thread.requestMessageId && !thread.replyMessageIds.includes(replyTo)) {
+      if (
+        replyTo !== undefined &&
+        thread.requestMessageId !== '' &&
+        replyTo !== thread.requestMessageId &&
+        !thread.replyMessageIds.includes(replyTo)
+      ) {
         throw new RelayError('SESSION_RELAY_THREAD_NOT_FOUND', 'replyTo 不属于这个 thread。')
       }
       callerRole = thread.requesterRole === 'developer' ? 'reviewer' : 'developer'
@@ -271,7 +294,10 @@ export class RelayService {
 
     // Commit the claim only after all synchronous validation has passed, but
     // before the first await: a fast recipient can reply before deliver() returns.
-    if (thread !== undefined && kind === 'verdict') thread.status = 'closing'
+    if (thread !== undefined && kind === 'verdict') {
+      terminalClaimFrom = thread.status
+      thread.status = 'closing'
+    }
     if (openingThread !== undefined) threads.create(openingThread)
 
     let receipt: Awaited<ReturnType<RelayTransport['deliver']>>
@@ -295,8 +321,13 @@ export class RelayService {
       if (error instanceof RelayDeliveryUnknownError) {
         if (openingThread !== undefined && openingThread.status === 'opening') {
           openingThread.status = 'uncertain'
+          openingThread.deliveryUncertainty = 'request'
+          if (error.messageId !== undefined) openingThread.requestMessageId = error.messageId
         }
-        if (thread !== undefined && thread.status === 'closing') thread.status = 'uncertain'
+        if (thread !== undefined && thread.status === 'closing') {
+          thread.status = 'uncertain'
+          thread.deliveryUncertainty = 'verdict'
+        }
         const uncertain: SessionSendResult = {
           outcome: 'uncertain',
           delivered: 'uncertain',
@@ -313,7 +344,9 @@ export class RelayService {
         return uncertain
       }
       if (openingThread !== undefined && threadId !== undefined) threads.remove(threadId)
-      if (thread !== undefined && thread.status === 'closing') thread.status = 'open'
+      if (thread !== undefined && thread.status === 'closing') {
+        thread.status = terminalClaimFrom ?? 'open'
+      }
       throw error
     }
 
@@ -367,6 +400,15 @@ export class RelayService {
       threads.addReply(thread.id, sentMessageId)
       if (kind === 'verdict' && input.verdict !== undefined) {
         threads.close(thread.id, input.verdict)
+        delete thread.deliveryUncertainty
+      } else if (
+        kind === 'reply' &&
+        thread.status === 'uncertain' &&
+        thread.deliveryUncertainty === 'request'
+      ) {
+        // A valid peer reply proves the uncertain request was delivered.
+        thread.status = 'open'
+        delete thread.deliveryUncertainty
       }
       if (thread.reminderTaskId !== undefined) {
         try {
@@ -390,8 +432,21 @@ export class RelayService {
 
   /** Open request threads this session sent that have no reply yet. */
   pending(callerSessionId: string): ThreadRecord[] {
+    const activePairs = this.deps.pairs.matches(callerSessionId)
     return this.deps.threads
       .listForRequester(callerSessionId)
-      .filter((thread) => thread.status === 'open' && thread.replyMessageIds.length === 0)
+      .filter((thread) => {
+        const stillPaired = activePairs.some(
+          (pair) =>
+            (pair.developerSessionId === thread.requesterSessionId &&
+              pair.reviewerSessionId === thread.peerId) ||
+            (pair.developerSessionId === thread.peerId &&
+              pair.reviewerSessionId === thread.requesterSessionId),
+        )
+        const open =
+          thread.status === 'open' ||
+          (thread.status === 'uncertain' && thread.deliveryUncertainty === 'request')
+        return stillPaired && open && thread.replyMessageIds.length === 0
+      })
   }
 }

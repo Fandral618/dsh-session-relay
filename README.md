@@ -79,12 +79,14 @@
 | 字段 | 说明 |
 | --- | --- |
 | `kind` | `note`（默认）、`request`（开启 thread，待回复）、`reply`、`verdict`（结论并关闭 thread）。 |
-| `threadId` | request 自动生成并在回执里返回；回复时传消息头里的 thread 值（或 `replyTo`）。 |
-| `replyTo` | 可选：被回复消息的 `messageId`（request 的回执里有）。 |
+| `threadId` | request 自动生成并在回执里返回；回复时传消息头里的 thread 值。回执还没返回时也用它回复。 |
+| `replyTo` | 可选：被回复消息的 `messageId`（request 的回执里有）；回执还没返回时请用 `threadId`。 |
 | `verdict` | `kind=verdict` 时填 `PASS` 或 `FAIL`；任一结论都会关闭 thread。 |
 | `awaitReplySeconds` | 仅 request：若 N 秒内没回复，通过 Schedule 给请求方发一次提醒；收到 reply/verdict 后取消。 |
 
 `session_relay_pending()` 返回未回复的请求。thread 状态目前在进程内存中，DSH 重启后清零。
+
+回执还没返回时，对方也能凭消息头里的 threadId 回复（此时 replyTo 尚不可用）。请求投递为 `delivered=uncertain` 时，原评审用有效 reply/verdict 可解除这个不确定状态；判决投递不确定时则不能盲重发。解除配对会立即断开，该配对下尚未完成的旧 thread 也不再接受回复。
 
 ## 限制
 
