@@ -5,35 +5,23 @@ import type { Pair, Route } from '../core/types.js'
 
 export class ConfigPairDirectory implements PairDirectory {
   private nextInstance = 1
-  private readonly pairInstances = new Map<string, string>()
+  private readonly pairInstances = new WeakMap<object, string>()
 
   constructor(private readonly readRaw: () => unknown) {}
 
   list(): Pair[] {
-    const pairs = normalizePairs(this.readRaw())
-    const seen = new Set<string>()
-    const withInstances = pairs.map((pair) => {
-      const signature = [
-        pair.name,
-        pair.project,
-        pair.developerSessionId,
-        pair.reviewerSessionId,
-        String(pair.enabled),
-      ].join('\u001f')
-      seen.add(signature)
-      let instanceId = this.pairInstances.get(signature)
+    const raw = this.readRaw()
+    const rawItems = Array.isArray(raw) ? raw : []
+    return normalizePairs(raw).map((pair) => {
+      const rawItem: unknown = rawItems[pair.index - 1]
+      let instanceId =
+        typeof rawItem === 'object' && rawItem !== null ? this.pairInstances.get(rawItem) : undefined
       if (instanceId === undefined) {
         instanceId = `pair-instance-${this.nextInstance++}`
-        this.pairInstances.set(signature, instanceId)
+        if (typeof rawItem === 'object' && rawItem !== null) this.pairInstances.set(rawItem, instanceId)
       }
       return { ...pair, instanceId }
     })
-    // A signature that disappeared in this read is a removed pair. If the
-    // same sessions are later paired again, they get a NEW instance.
-    for (const signature of [...this.pairInstances.keys()]) {
-      if (!seen.has(signature)) this.pairInstances.delete(signature)
-    }
-    return withInstances
   }
 
   matches(sessionId: string): Pair[] {

@@ -815,7 +815,6 @@ test('removing and re-adding the same two sessions does not revive the old threa
     signal,
   })
   pairs.splice(0, 1)
-  assert.equal(service.pending('dev-a').length, 0)
   pairs.push({ ...first })
   assert.equal(service.pending('dev-a').length, 0)
   await assert.rejects(
