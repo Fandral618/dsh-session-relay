@@ -161,6 +161,12 @@ window.__ModuleLoader__.load({
             'aria-label': ariaLabel,
             onClick: () => setOpen((current) => !current),
             onKeyDown: (event) => {
+              if (open && event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                setOpen(false)
+                return
+              }
               if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault()
                 setOpen(true)
@@ -243,6 +249,7 @@ window.__ModuleLoader__.load({
                         optionRefs.current[(index - 1 + options.length) % options.length]?.focus()
                       } else if (event.key === 'Escape') {
                         event.preventDefault()
+                        event.stopPropagation()
                         setOpen(false)
                         buttonRef.current?.focus()
                       } else if (event.key === 'Tab') {
@@ -931,7 +938,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (dialog === undefined) return undefined
         const onKey = (event) => {
-          if (event.key === 'Escape') closePairingDialog()
+          if (event.key === 'Escape' && !event.defaultPrevented) closePairingDialog()
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
