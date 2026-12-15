@@ -23,7 +23,9 @@ import { SlidingWindowBudget } from './core/budgets.js'
 import { RelayService } from './core/relay-service.js'
 import type { Limits, Role } from './core/types.js'
 import type { AgentLike, RelayContext } from './dsh-context.js'
+import { createDeveloperSession } from './developer-provision.js'
 import {
+  createSessionRelayCreateDeveloperTool,
   createSessionRelayPendingTool,
   createSessionSendTool,
   createSessionWhoamiTool,
@@ -39,6 +41,7 @@ export const inject = [
   'sessionController',
   'systemPrompt',
   'workspaceRegistry',
+  'configEditor',
 ]
 
 const HOUR_MS = 60 * 60 * 1000
@@ -89,6 +92,13 @@ export function apply(ctx: RelayContext, config: RelayConfig = {}): void {
   ctx.on('agent/created', ({ agent }: { agent: AgentLike }) => syncAgentTools(agent))
   ctx.on('loader/volatile-update', () => syncAllAgentTools())
   syncAllAgentTools()
+  ctx.tools.register(
+    createSessionRelayCreateDeveloperTool(async (callerSessionId, options) => {
+      const result = await createDeveloperSession(ctx, callerSessionId, options)
+      syncAllAgentTools()
+      return result
+    }),
+  )
 
   ctx.systemPrompt.section({
     name: 'session-relay',

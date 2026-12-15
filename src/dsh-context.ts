@@ -2,7 +2,7 @@
 
 export interface SessionLike {
   readonly id: string
-  readonly header?: { readonly cwd?: string }
+  readonly header?: { readonly cwd?: string; readonly agentPreset?: string }
 }
 
 export interface AgentLike {
@@ -29,7 +29,41 @@ export interface ScheduledTaskLike {
 }
 
 export interface WorkspaceLike {
+  readonly id?: string
+  readonly path?: string
+  readonly title?: string
   readonly sessionIds: readonly string[]
+}
+
+export interface ConfigEditorLike {
+  entries?(): readonly unknown[]
+  edit(
+    entry: unknown,
+    change: (
+      current: Record<string, unknown>,
+      inherited: Record<string, unknown>,
+    ) => Record<string, unknown>,
+  ): Promise<void>
+}
+
+export interface SessionCreateRequestLike {
+  readonly workspaceId?: string
+  readonly cwd?: string
+  readonly sessionId?: string
+  readonly agentPreset?: string
+}
+
+export interface SessionCreateValueLike {
+  readonly sessionId: string
+  readonly agentPreset?: string
+}
+
+export interface SessionPromptRequestLike {
+  readonly requestId: string
+  readonly sessionId: string
+  readonly mode: 'queue' | 'steer'
+  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+  readonly clientTimeZone?: string
 }
 
 export interface SystemPromptSection {
@@ -48,6 +82,9 @@ export interface RelayContext {
   }
   readonly sessionController: {
     resolveAgent(sessionId: string): Promise<ResolveAgentResult>
+    create?(request: SessionCreateRequestLike): Promise<SessionCreateValueLike>
+    rename?(request: { sessionId: string; title: string }): Promise<unknown>
+    prompt?(request: SessionPromptRequestLike, signal: AbortSignal): Promise<unknown>
   }
   readonly schedule: {
     create(
@@ -61,6 +98,9 @@ export interface RelayContext {
     readonly archivedSessionIds?: readonly string[]
     list?(): readonly WorkspaceLike[]
   }
+  readonly configEditor?: ConfigEditorLike
+  readonly fiber?: { readonly entry?: unknown }
+  readonly get?: (name: string) => unknown
   readonly tools: {
     register(tool: unknown): () => void
     include(registry: unknown): () => void

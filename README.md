@@ -59,8 +59,11 @@
 | `session_send({ text, pair?, delivery?, hop? })` | 发给当前会话在配对中的对端。`pair` 只在会话属于多对时需要；`hop` 在回复中继消息时填消息头 hop+1（首发不填）。 |
 | `session_whoami()` | 返回当前会话 ID 与工作目录。 |
 | `session_relay_pending()` | 列出当前会话发出、还没收到回复的 request thread。 |
+| `session_relay_create_developer({ name?, task? })` | 以当前会话为评审，在同一个 Workspace 新建普通开发会话并加入 session-relay 配对；可选 `task` 作为新开发会话的第一条任务。 |
 
 `to` 和 `wake` 只作为旧版调用兼容保留：`to` 可填对端角色，`wake: false/true` 等价于 `delivery=queue/auto`，新调用不需要它们。
+
+可以直接对某个会话说「你作为评审，新建一个开发会话并和它配对」，它会调用 `session_relay_create_developer`（需要该会话能调用 session-relay 工具）。
 
 ### 投递方式
 
